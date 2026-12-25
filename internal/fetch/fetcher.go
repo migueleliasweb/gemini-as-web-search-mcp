@@ -132,16 +132,25 @@ func New(cfg Config, store cache.Store, logger *slog.Logger) *Fetcher {
 	}
 }
 
+// PageRequest specifies parameters for fetching and slicing a web page.
+type PageRequest struct {
+	URL      string
+	Offset   int
+	MaxChars int
+}
+
 // FetchPage fetches a URL via HTTP, extracts readable Markdown, caches the full
 // extracted document on disk, and returns the requested slice (offset/maxChars).
-func (f *Fetcher) FetchPage(ctx context.Context, rawURL string, offset, maxChars int) (*PageResult, error) {
-	parsedURL, err := ValidateURL(rawURL)
+func (f *Fetcher) FetchPage(ctx context.Context, pageReq PageRequest) (*PageResult, error) {
+	parsedURL, err := ValidateURL(pageReq.URL)
 	if err != nil {
 		return nil, err
 	}
+	offset := pageReq.Offset
 	if offset < 0 {
 		offset = 0
 	}
+	maxChars := pageReq.MaxChars
 	if maxChars <= 0 {
 		maxChars = f.cfg.DefaultMaxChars
 	}
@@ -150,7 +159,13 @@ func (f *Fetcher) FetchPage(ctx context.Context, rawURL string, offset, maxChars
 	if data, ok := f.cache.Get(cacheNSPage, canonicalKey); ok {
 		var cp cachedPage
 		if err := json.Unmarshal(data, &cp); err == nil {
-			return slicePage(canonicalKey, cp, offset, maxChars, true), nil
+			return slicePage(slicePageParams{
+				requestedURL: canonicalKey,
+				page:         cp,
+				offset:       offset,
+				maxChars:     maxChars,
+				cached:       true,
+			}), nil
 		}
 	}
 
@@ -208,12 +223,23 @@ func (f *Fetcher) FetchPage(ctx context.Context, rawURL string, offset, maxChars
 		Markdown:    md,
 	}
 	if encoded, err := json.Marshal(cp); err == nil {
-		if err := f.cache.Set(cacheNSPage, canonicalKey, encoded, f.cfg.CacheTTL); err != nil {
+		if err := f.cache.Set(cache.SetEntry{
+			Namespace: cacheNSPage,
+			Key:       canonicalKey,
+			Value:     encoded,
+			TTL:       f.cfg.CacheTTL,
+		}); err != nil {
 			f.logger.Debug("failed to cache fetched page", "url", canonicalKey, "error", err)
 		}
 	}
 
-	return slicePage(canonicalKey, cp, offset, maxChars, false), nil
+	return slicePage(slicePageParams{
+		requestedURL: canonicalKey,
+		page:         cp,
+		offset:       offset,
+		maxChars:     maxChars,
+		cached:       false,
+	}), nil
 }
 
 // ResolveRedirect resolves intermediate redirect URLs (such as Gemini grounding
@@ -232,7 +258,12 @@ func (f *Fetcher) ResolveRedirect(ctx context.Context, rawURL string) string {
 
 	resolved := f.probeRedirect(ctx, key)
 	if resolved != "" {
-		_ = f.cache.Set(cacheNSRedirect, key, []byte(resolved), f.cfg.CacheTTL)
+		_ = f.cache.Set(cache.SetEntry{
+			Namespace: cacheNSRedirect,
+			Key:       key,
+			Value:     []byte(resolved),
+			TTL:       f.cfg.CacheTTL,
+		})
 		return resolved
 	}
 	return key
@@ -339,20 +370,28 @@ func SliceText(text string, offset, maxChars int) (slice string, totalChars int,
 	return string(runes[offset:cut]), totalChars, true, cut
 }
 
-func slicePage(requestedURL string, cp cachedPage, offset, maxChars int, cached bool) *PageResult {
-	slice, total, truncated, nextOffset := SliceText(cp.Markdown, offset, maxChars)
+type slicePageParams struct {
+	requestedURL string
+	page         cachedPage
+	offset       int
+	maxChars     int
+	cached       bool
+}
+
+func slicePage(p slicePageParams) *PageResult {
+	slice, total, truncated, nextOffset := SliceText(p.page.Markdown, p.offset, p.maxChars)
 	return &PageResult{
-		URL:         requestedURL,
-		FinalURL:    cp.FinalURL,
-		Title:       cp.Title,
-		ContentType: cp.ContentType,
+		URL:         p.requestedURL,
+		FinalURL:    p.page.FinalURL,
+		Title:       p.page.Title,
+		ContentType: p.page.ContentType,
 		Content:     slice,
 		TotalChars:  total,
-		Offset:      offset,
+		Offset:      p.offset,
 		Returned:    utf8.RuneCountInString(slice),
 		Truncated:   truncated,
 		NextOffset:  nextOffset,
 		Source:      "http",
-		Cached:      cached,
+		Cached:      p.cached,
 	}
 }

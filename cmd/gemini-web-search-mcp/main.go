@@ -64,18 +64,22 @@ func run(args []string) error {
 		CacheTTL:        cfg.CacheTTL,
 	}, store, logger)
 
-	geminiClient, err := gemini.NewClient(ctx, cfg, fetcher, logger)
+	geminiClient, err := gemini.NewClient(ctx, gemini.ClientOptions{
+		Config:  cfg,
+		Fetcher: fetcher,
+		Logger:  logger,
+	})
 	if err != nil {
 		return err
 	}
 
-	researchWorkflow := research.NewWorkflow(
-		geminiClient,
-		cfg.ResearchModel,
-		cfg.SearchModel,
-		cfg.ResearchTimeout,
-		logger,
-	)
+	researchWorkflow := research.NewWorkflow(research.WorkflowConfig{
+		Backend:      geminiClient,
+		DefaultModel: cfg.ResearchModel,
+		SearchModel:  cfg.SearchModel,
+		Timeout:      cfg.ResearchTimeout,
+		Logger:       logger,
+	})
 
 	server := mcpserver.New(mcpserver.Dependencies{
 		Config:   cfg,
@@ -95,39 +99,49 @@ func run(args []string) error {
 		return server.Run(ctx, &mcp.StdioTransport{})
 
 	case "http":
-		return runHTTP(ctx, cfg, server, logger)
+		return runHTTP(ctx, httpServerOptions{
+			cfg:    cfg,
+			server: server,
+			logger: logger,
+		})
 
 	default:
 		return fmt.Errorf("unsupported transport: %s", cfg.Transport)
 	}
 }
 
-func runHTTP(ctx context.Context, cfg *config.Config, server *mcp.Server, logger *slog.Logger) error {
+type httpServerOptions struct {
+	cfg    *config.Config
+	server *mcp.Server
+	logger *slog.Logger
+}
+
+func runHTTP(ctx context.Context, opts httpServerOptions) error {
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
-		return server
+		return opts.server
 	}, &mcp.StreamableHTTPOptions{})
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpserver.BearerAuthMiddleware(cfg.AuthToken, mcpHandler))
+	mux.Handle("/mcp", mcpserver.BearerAuthMiddleware(opts.cfg.AuthToken, mcpHandler))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
 
 	httpServer := &http.Server{
-		Addr:              cfg.Addr,
+		Addr:              opts.cfg.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("starting MCP server over Streamable HTTP",
-			"addr", cfg.Addr,
-			"auth_enabled", cfg.AuthToken != "",
-			"search_model", cfg.SearchModel,
-			"research_model", cfg.ResearchModel,
-			"vertex_ai", cfg.UseVertexAI,
+		opts.logger.Info("starting MCP server over Streamable HTTP",
+			"addr", opts.cfg.Addr,
+			"auth_enabled", opts.cfg.AuthToken != "",
+			"search_model", opts.cfg.SearchModel,
+			"research_model", opts.cfg.ResearchModel,
+			"vertex_ai", opts.cfg.UseVertexAI,
 		)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -139,7 +153,7 @@ func runHTTP(ctx context.Context, cfg *config.Config, server *mcp.Server, logger
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		logger.Info("shutting down HTTP server")
+		opts.logger.Info("shutting down HTTP server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)

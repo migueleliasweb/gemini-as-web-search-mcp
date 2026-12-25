@@ -15,10 +15,18 @@ import (
 	"time"
 )
 
+// SetEntry holds the parameters for writing an item into the cache.
+type SetEntry struct {
+	Namespace string
+	Key       string
+	Value     []byte
+	TTL       time.Duration
+}
+
 // Store is the interface for caching arbitrary JSON-serializable or raw payloads.
 type Store interface {
 	Get(namespace, key string) ([]byte, bool)
-	Set(namespace, key string, value []byte, ttl time.Duration) error
+	Set(entry SetEntry) error
 	Delete(namespace, key string) error
 	Stats() Stats
 }
@@ -182,20 +190,21 @@ func (c *DiskCache) Get(namespace, key string) ([]byte, bool) {
 
 // Set writes a gzip-compressed payload atomically to disk and updates the
 // in-memory pointer index, evicting least-recently-used files if needed.
-func (c *DiskCache) Set(namespace, key string, value []byte, ttl time.Duration) error {
+func (c *DiskCache) Set(entry SetEntry) error {
+	ttl := entry.TTL
 	if ttl <= 0 {
 		ttl = c.defaultTTL
 	}
 	if ttl <= 0 {
 		return nil
 	}
-	id := hashKey(namespace, key)
+	id := hashKey(entry.Namespace, entry.Key)
 	expiresAt := c.now().Add(ttl)
 	finalPath := c.filePath(id)
 
 	sizeBytes, err := writeEnvelopeAtomic(c.dir, finalPath, diskEnvelope{
 		ExpiresAt: expiresAt,
-		Payload:   value,
+		Payload:   entry.Value,
 	})
 	if err != nil {
 		return err
@@ -351,7 +360,7 @@ func readEnvelope(path string) (diskEnvelope, error) {
 // NopCache is a no-op cache implementation used when caching is disabled.
 type NopCache struct{}
 
-func (NopCache) Get(string, string) ([]byte, bool)            { return nil, false }
-func (NopCache) Set(string, string, []byte, time.Duration) error { return nil }
-func (NopCache) Delete(string, string) error                  { return nil }
-func (NopCache) Stats() Stats                                 { return Stats{} }
+func (NopCache) Get(string, string) ([]byte, bool) { return nil, false }
+func (NopCache) Set(SetEntry) error                { return nil }
+func (NopCache) Delete(string, string) error       { return nil }
+func (NopCache) Stats() Stats                      { return Stats{} }

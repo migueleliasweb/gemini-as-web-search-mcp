@@ -23,8 +23,8 @@ import (
 // enabling both live execution and deterministic unit testing.
 type Backend interface {
 	Search(ctx context.Context, req gemini.SearchRequest) (*gemini.SearchResult, error)
-	GenerateText(ctx context.Context, model, systemInstruction, prompt string) (string, error)
-	GenerateJSON(ctx context.Context, model, systemInstruction, prompt string, out any) error
+	GenerateText(ctx context.Context, req gemini.GenerateRequest) (string, error)
+	GenerateJSON(ctx context.Context, req gemini.GenerateRequest, out any) error
 }
 
 // ProgressFunc is invoked as the workflow advances through phases.
@@ -92,27 +92,38 @@ func presetForDepth(depth string) depthPreset {
 	}
 }
 
+// WorkflowConfig holds the dependencies and defaults for a deep research Workflow.
+type WorkflowConfig struct {
+	Backend      Backend
+	DefaultModel string
+	SearchModel  string
+	Timeout      time.Duration
+	Logger       *slog.Logger
+}
+
 // Workflow orchestrates deep research using an ADK-Go v2 workflowagent graph.
 type Workflow struct {
-	backend       Backend
-	defaultModel  string
-	searchModel   string
-	timeout       time.Duration
-	logger        *slog.Logger
+	backend      Backend
+	defaultModel string
+	searchModel  string
+	timeout      time.Duration
+	logger       *slog.Logger
 }
 
 // NewWorkflow creates a new ADK-Go backed deep research workflow.
-func NewWorkflow(backend Backend, defaultModel, searchModel string, timeout time.Duration, logger *slog.Logger) *Workflow {
+func NewWorkflow(cfg WorkflowConfig) *Workflow {
+	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
 	}
+	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Workflow{
-		backend:      backend,
-		defaultModel: defaultModel,
-		searchModel:  searchModel,
+		backend:      cfg.Backend,
+		defaultModel: cfg.DefaultModel,
+		searchModel:  cfg.SearchModel,
 		timeout:      timeout,
 		logger:       logger,
 	}
@@ -180,7 +191,11 @@ Return a JSON object with schema {"sub_queries": ["..."]} containing between 1 a
 			query, preset.maxSubQueries,
 		)
 		var out planOutput
-		if err := w.backend.GenerateJSON(actx, model, sys, prompt, &out); err != nil {
+		if err := w.backend.GenerateJSON(actx, gemini.GenerateRequest{
+			Model:             model,
+			SystemInstruction: sys,
+			Prompt:            prompt,
+		}, &out); err != nil {
 			w.logger.Warn("research planner JSON failed, falling back to original query", "error", err)
 			out.SubQueries = []string{query}
 		}
@@ -193,7 +208,14 @@ Return a JSON object with schema {"sub_queries": ["..."]} containing between 1 a
 		reportProgress(2, fmt.Sprintf("Searching and fetching sources for %d sub-queries in parallel", len(plan.SubQueries)))
 
 		bundle := evidenceBundle{}
-		w.executeBatch(actx, plan.SubQueries, req.Domains, req.ExcludeDomains, searchModel, preset, &bundle)
+		w.executeBatch(actx, batchParams{
+			queries:        plan.SubQueries,
+			domains:        req.Domains,
+			excludeDomains: req.ExcludeDomains,
+			searchModel:    searchModel,
+			preset:         preset,
+			bundle:         &bundle,
+		})
 		return bundle, nil
 	}, workflow.NodeConfig{})
 
@@ -206,13 +228,25 @@ Return a JSON object with schema {"sub_queries": ["..."]} containing between 1 a
 
 		for round := 1; round <= preset.maxGapRounds; round++ {
 			reportProgress(3, fmt.Sprintf("Evaluating evidence gaps (round %d/%d)", round, preset.maxGapRounds))
-			followUps, sufficient := w.identifyGaps(actx, model, query, bundle, preset.maxGapSubQueries)
+			followUps, sufficient := w.identifyGaps(actx, gapCheckParams{
+				model:        model,
+				query:        query,
+				bundle:       bundle,
+				maxFollowUps: preset.maxGapSubQueries,
+			})
 			if sufficient || len(followUps) == 0 {
 				break
 			}
 			bundle.GapRounds = round
 			reportProgress(3, fmt.Sprintf("Running %d follow-up queries (gap-fill round %d)", len(followUps), round))
-			w.executeBatch(actx, followUps, req.Domains, req.ExcludeDomains, searchModel, preset, &bundle)
+			w.executeBatch(actx, batchParams{
+				queries:        followUps,
+				domains:        req.Domains,
+				excludeDomains: req.ExcludeDomains,
+				searchModel:    searchModel,
+				preset:         preset,
+				bundle:         &bundle,
+			})
 		}
 		return bundle, nil
 	}, workflow.NodeConfig{})
@@ -221,7 +255,11 @@ Return a JSON object with schema {"sub_queries": ["..."]} containing between 1 a
 	synthNode := workflow.NewFunctionNode("synthesizer", func(actx agent.Context, bundle evidenceBundle) (*Result, error) {
 		reportProgress(4, fmt.Sprintf("Synthesizing final report from %d citations and %d fetched pages", len(bundle.Citations), len(bundle.Pages)))
 
-		report, err := w.synthesize(actx, model, query, bundle)
+		report, err := w.synthesize(actx, synthesizeParams{
+			model:  model,
+			query:  query,
+			bundle: bundle,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -286,27 +324,29 @@ Return a JSON object with schema {"sub_queries": ["..."]} containing between 1 a
 	return finalResult, nil
 }
 
-func (w *Workflow) executeBatch(
-	ctx context.Context,
-	queries []string,
-	domains, excludeDomains []string,
-	searchModel string,
-	preset depthPreset,
-	bundle *evidenceBundle,
-) {
-	results := make([]*gemini.SearchResult, len(queries))
+type batchParams struct {
+	queries        []string
+	domains        []string
+	excludeDomains []string
+	searchModel    string
+	preset         depthPreset
+	bundle         *evidenceBundle
+}
+
+func (w *Workflow) executeBatch(ctx context.Context, p batchParams) {
+	results := make([]*gemini.SearchResult, len(p.queries))
 	var wg sync.WaitGroup
-	for i, q := range queries {
+	for i, q := range p.queries {
 		wg.Add(1)
 		go func(idx int, subQ string) {
 			defer wg.Done()
 			res, err := w.backend.Search(ctx, gemini.SearchRequest{
 				Query:          subQ,
-				Domains:        domains,
-				ExcludeDomains: excludeDomains,
-				FetchTopN:      preset.fetchTopN,
-				MaxChars:       preset.maxCharsPerPage,
-				Model:          searchModel,
+				Domains:        p.domains,
+				ExcludeDomains: p.excludeDomains,
+				FetchTopN:      p.preset.fetchTopN,
+				MaxChars:       p.preset.maxCharsPerPage,
+				Model:          p.searchModel,
 			})
 			if err != nil {
 				w.logger.Warn("research sub-query failed", "query", subQ, "error", err)
@@ -317,23 +357,23 @@ func (w *Workflow) executeBatch(
 	}
 	wg.Wait()
 
-	seenCit := make(map[string]struct{}, len(bundle.Citations))
-	for _, c := range bundle.Citations {
+	seenCit := make(map[string]struct{}, len(p.bundle.Citations))
+	for _, c := range p.bundle.Citations {
 		seenCit[c.URL] = struct{}{}
 	}
-	seenPage := make(map[string]struct{}, len(bundle.Pages))
-	for _, p := range bundle.Pages {
-		seenPage[p.FinalURL] = struct{}{}
+	seenPage := make(map[string]struct{}, len(p.bundle.Pages))
+	for _, page := range p.bundle.Pages {
+		seenPage[page.FinalURL] = struct{}{}
 	}
 
 	for i, res := range results {
-		bundle.SubQueries = append(bundle.SubQueries, queries[i])
+		p.bundle.SubQueries = append(p.bundle.SubQueries, p.queries[i])
 		if res == nil {
 			continue
 		}
 		if res.Summary != "" {
-			bundle.Summaries = append(bundle.Summaries, querySummary{
-				Query:   queries[i],
+			p.bundle.Summaries = append(p.bundle.Summaries, querySummary{
+				Query:   p.queries[i],
 				Summary: res.Summary,
 			})
 		}
@@ -342,45 +382,59 @@ func (w *Workflow) executeBatch(
 				continue
 			}
 			seenCit[c.URL] = struct{}{}
-			c.Index = len(bundle.Citations) + 1
-			bundle.Citations = append(bundle.Citations, c)
+			c.Index = len(p.bundle.Citations) + 1
+			p.bundle.Citations = append(p.bundle.Citations, c)
 		}
-		for _, p := range res.Pages {
-			if p == nil {
+		for _, page := range res.Pages {
+			if page == nil {
 				continue
 			}
-			key := p.FinalURL
+			key := page.FinalURL
 			if key == "" {
-				key = p.URL
+				key = page.URL
 			}
 			if _, ok := seenPage[key]; ok {
 				continue
 			}
 			seenPage[key] = struct{}{}
-			bundle.Pages = append(bundle.Pages, p)
+			p.bundle.Pages = append(p.bundle.Pages, page)
 		}
 	}
 }
 
-func (w *Workflow) identifyGaps(ctx context.Context, model, query string, bundle evidenceBundle, maxFollowUps int) ([]string, bool) {
+type gapCheckParams struct {
+	model        string
+	query        string
+	bundle       evidenceBundle
+	maxFollowUps int
+}
+
+func (w *Workflow) identifyGaps(ctx context.Context, p gapCheckParams) ([]string, bool) {
 	var sb strings.Builder
-	sb.WriteString("Original question: " + query + "\n\n")
-	sb.WriteString("Queries already executed:\n")
-	for _, q := range bundle.SubQueries {
-		sb.WriteString("- " + q + "\n")
+	sb.WriteString("Original question: ")
+	sb.WriteString(p.query)
+	sb.WriteString("\n\nQueries already executed:\n")
+	for _, q := range p.bundle.SubQueries {
+		sb.WriteString("- ")
+		sb.WriteString(q)
+		sb.WriteByte('\n')
 	}
 	sb.WriteString("\nCollected summaries:\n")
-	for _, s := range bundle.Summaries {
-		sb.WriteString(fmt.Sprintf("### %s\n%s\n\n", s.Query, s.Summary))
+	for _, s := range p.bundle.Summaries {
+		fmt.Fprintf(&sb, "### %s\n%s\n\n", s.Query, s.Summary)
 	}
-	sb.WriteString(fmt.Sprintf(
+	fmt.Fprintf(&sb,
 		`Are there critical unanswered aspects or factual gaps needed to thoroughly answer the original question?
 Return JSON only with schema: {"sufficient": true|false, "follow_up_queries": ["..."]} with at most %d new queries not already executed.`,
-		maxFollowUps,
-	))
+		p.maxFollowUps,
+	)
 
 	var ga gapAnalysis
-	if err := w.backend.GenerateJSON(ctx, model, "You are a rigorous research reviewer. Return valid JSON only.", sb.String(), &ga); err != nil {
+	if err := w.backend.GenerateJSON(ctx, gemini.GenerateRequest{
+		Model:             p.model,
+		SystemInstruction: "You are a rigorous research reviewer. Return valid JSON only.",
+		Prompt:            sb.String(),
+	}, &ga); err != nil {
 		w.logger.Debug("gap analysis failed, proceeding to synthesis", "error", err)
 		return nil, true
 	}
@@ -388,8 +442,8 @@ Return JSON only with schema: {"sufficient": true|false, "follow_up_queries": ["
 		return nil, true
 	}
 
-	already := make(map[string]struct{}, len(bundle.SubQueries))
-	for _, q := range bundle.SubQueries {
+	already := make(map[string]struct{}, len(p.bundle.SubQueries))
+	for _, q := range p.bundle.SubQueries {
 		already[strings.ToLower(strings.TrimSpace(q))] = struct{}{}
 	}
 	var filtered []string
@@ -403,49 +457,59 @@ Return JSON only with schema: {"sufficient": true|false, "follow_up_queries": ["
 		}
 		already[strings.ToLower(fq)] = struct{}{}
 		filtered = append(filtered, fq)
-		if len(filtered) >= maxFollowUps {
+		if len(filtered) >= p.maxFollowUps {
 			break
 		}
 	}
 	return filtered, len(filtered) == 0
 }
 
-func (w *Workflow) synthesize(ctx context.Context, model, query string, bundle evidenceBundle) (string, error) {
-	var sb strings.Builder
-	sb.WriteString("Research question: " + query + "\n\n")
+type synthesizeParams struct {
+	model  string
+	query  string
+	bundle evidenceBundle
+}
 
-	sb.WriteString("## Numbered Sources\n")
-	for _, c := range bundle.Citations {
+func (w *Workflow) synthesize(ctx context.Context, p synthesizeParams) (string, error) {
+	var sb strings.Builder
+	sb.WriteString("Research question: ")
+	sb.WriteString(p.query)
+	sb.WriteString("\n\n## Numbered Sources\n")
+	for _, c := range p.bundle.Citations {
 		title := c.Title
 		if title == "" {
 			title = c.URL
 		}
-		sb.WriteString(fmt.Sprintf("[%d] %s — %s\n", c.Index, title, c.URL))
+		fmt.Fprintf(&sb, "[%d] %s — %s\n", c.Index, title, c.URL)
 	}
 
 	sb.WriteString("\n## Search Summaries\n")
-	for _, s := range bundle.Summaries {
-		sb.WriteString(fmt.Sprintf("### Sub-query: %s\n%s\n\n", s.Query, s.Summary))
+	for _, s := range p.bundle.Summaries {
+		fmt.Fprintf(&sb, "### Sub-query: %s\n%s\n\n", s.Query, s.Summary)
 	}
 
-	if len(bundle.Pages) > 0 {
+	if len(p.bundle.Pages) > 0 {
 		sb.WriteString("\n## Fetched Full-Page Excerpts\n")
 		// Keep synthesis prompt bounded so it never blows up context limits.
 		const maxTotalPageChars = 60000
 		used := 0
-		for _, p := range bundle.Pages {
+		for _, page := range p.bundle.Pages {
 			if used >= maxTotalPageChars {
 				break
 			}
 			remaining := maxTotalPageChars - used
-			content, _, _, _ := fetch.SliceText(p.Content, 0, min(remaining, 12000))
+			content, _, _, _ := fetch.SliceText(page.Content, 0, min(remaining, 12000))
 			used += len([]rune(content))
-			sb.WriteString(fmt.Sprintf("### Source: %s (%s)\n%s\n\n", p.Title, p.FinalURL, content))
+			fmt.Fprintf(&sb, "### Source: %s (%s)\n%s\n\n", page.Title, page.FinalURL, content)
 		}
 	}
 
 	sys := "You are an expert research analyst. Synthesize a comprehensive, well-structured Markdown report that directly answers the research question using ONLY the provided evidence. Cite sources inline using numbered brackets like [1], [2] matching the Numbered Sources list. Clearly note any conflicting information or remaining uncertainty. Do not invent facts or URLs."
-	return w.backend.GenerateText(ctx, model, sys, sb.String())
+	return w.backend.GenerateText(ctx, gemini.GenerateRequest{
+		Model:             p.model,
+		SystemInstruction: sys,
+		Prompt:            sb.String(),
+	})
 }
 
 func normalizeQueries(queries []string, fallback string, maxCount int) []string {

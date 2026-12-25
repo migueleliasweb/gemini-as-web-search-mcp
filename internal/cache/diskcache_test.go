@@ -14,7 +14,7 @@ func TestDiskCacheSetGetAndReload(t *testing.T) {
 	}
 
 	payload := []byte("hello disk cache")
-	if err := c.Set("page", "https://example.com", payload, time.Hour); err != nil {
+	if err := c.Set(SetEntry{Namespace: "page", Key: "https://example.com", Value: payload, TTL: time.Hour}); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 
@@ -46,7 +46,7 @@ func TestDiskCacheTTLExpiration(t *testing.T) {
 	now := time.Now()
 	c.now = func() time.Time { return now }
 
-	if err := c.Set("redirect", "https://r.example/1", []byte("https://dest.example"), 10*time.Second); err != nil {
+	if err := c.Set(SetEntry{Namespace: "redirect", Key: "https://r.example/1", Value: []byte("https://dest.example"), TTL: 10 * time.Second}); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if _, ok := c.Get("redirect", "https://r.example/1"); !ok {
@@ -70,16 +70,16 @@ func TestDiskCacheLRUEviction(t *testing.T) {
 		t.Fatalf("NewDiskCache: %v", err)
 	}
 
-	if err := c.Set("page", "k1", []byte("alpha-payload-111111111111111111111111111111"), time.Hour); err != nil {
+	if err := c.Set(SetEntry{Namespace: "page", Key: "k1", Value: []byte("alpha-payload-111111111111111111111111111111"), TTL: time.Hour}); err != nil {
 		t.Fatalf("Set k1: %v", err)
 	}
-	if err := c.Set("page", "k2", []byte("beta-payload-2222222222222222222222222222222"), time.Hour); err != nil {
+	if err := c.Set(SetEntry{Namespace: "page", Key: "k2", Value: []byte("beta-payload-2222222222222222222222222222222"), TTL: time.Hour}); err != nil {
 		t.Fatalf("Set k2: %v", err)
 	}
 	// Touch k1 so k2 becomes least recently used.
 	_, _ = c.Get("page", "k1")
 
-	if err := c.Set("page", "k3", []byte("gamma-payload-333333333333333333333333333333"), time.Hour); err != nil {
+	if err := c.Set(SetEntry{Namespace: "page", Key: "k3", Value: []byte("gamma-payload-333333333333333333333333333333"), TTL: time.Hour}); err != nil {
 		t.Fatalf("Set k3: %v", err)
 	}
 

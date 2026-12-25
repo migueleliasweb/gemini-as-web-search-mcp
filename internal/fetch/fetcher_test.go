@@ -47,7 +47,7 @@ func TestSSRFBlocksDisallowedIPsAndSchemes(t *testing.T) {
 	defer srv.Close()
 
 	f := New(Config{AllowPrivateIPs: false, Timeout: 5 * time.Second}, nil, nil)
-	if _, err := f.FetchPage(context.Background(), srv.URL, 0, 1000); err == nil {
+	if _, err := f.FetchPage(context.Background(), PageRequest{URL: srv.URL, Offset: 0, MaxChars: 1000}); err == nil {
 		t.Fatal("expected SSRF error when fetching localhost with AllowPrivateIPs=false")
 	}
 }
@@ -82,7 +82,7 @@ func TestFetchPageReadabilityCacheAndPagination(t *testing.T) {
 		CacheTTL:        time.Hour,
 	}, store, nil)
 
-	p1, err := f.FetchPage(context.Background(), srv.URL, 0, 200)
+	p1, err := f.FetchPage(context.Background(), PageRequest{URL: srv.URL, Offset: 0, MaxChars: 200})
 	if err != nil {
 		t.Fatalf("FetchPage 1: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestFetchPageReadabilityCacheAndPagination(t *testing.T) {
 	}
 
 	// Second call with offset should hit disk cache (hits stays 1).
-	p2, err := f.FetchPage(context.Background(), srv.URL, p1.NextOffset, 2000)
+	p2, err := f.FetchPage(context.Background(), PageRequest{URL: srv.URL, Offset: p1.NextOffset, MaxChars: 2000})
 	if err != nil {
 		t.Fatalf("FetchPage 2: %v", err)
 	}

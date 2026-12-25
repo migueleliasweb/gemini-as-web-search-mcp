@@ -41,17 +41,17 @@ type stubFetcher struct {
 	failHTTP bool
 }
 
-func (s stubFetcher) FetchPage(_ context.Context, rawURL string, offset, maxChars int) (*fetch.PageResult, error) {
+func (s stubFetcher) FetchPage(_ context.Context, req fetch.PageRequest) (*fetch.PageResult, error) {
 	if s.failHTTP {
 		return nil, errors.New("403 forbidden")
 	}
 	return &fetch.PageResult{
-		URL:        rawURL,
-		FinalURL:   rawURL,
+		URL:        req.URL,
+		FinalURL:   req.URL,
 		Title:      "Stub Page",
 		Content:    "Stub markdown content",
 		TotalChars: 21,
-		Offset:     offset,
+		Offset:     req.Offset,
 		Returned:   21,
 		Source:     "http",
 	}, nil

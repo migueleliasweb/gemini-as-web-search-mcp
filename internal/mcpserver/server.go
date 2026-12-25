@@ -30,7 +30,7 @@ type SearchService interface {
 
 // FetchService abstracts direct SSRF-safe HTTP fetching.
 type FetchService interface {
-	FetchPage(ctx context.Context, rawURL string, offset, maxChars int) (*fetch.PageResult, error)
+	FetchPage(ctx context.Context, req fetch.PageRequest) (*fetch.PageResult, error)
 }
 
 // ResearchService abstracts the ADK-Go deep research workflow.
@@ -157,17 +157,29 @@ func New(deps Dependencies) *mcp.Server {
 
 		var page *fetch.PageResult
 		var err error
+		pageReq := fetch.PageRequest{
+			URL:      args.URL,
+			Offset:   offset,
+			MaxChars: maxChars,
+		}
+		urlCtxParams := urlContextReadParams{
+			search:   deps.Search,
+			rawURL:   args.URL,
+			model:    args.Model,
+			offset:   offset,
+			maxChars: maxChars,
+		}
 
 		switch mode {
 		case "http":
-			page, err = deps.Fetcher.FetchPage(ctx, args.URL, offset, maxChars)
+			page, err = deps.Fetcher.FetchPage(ctx, pageReq)
 		case "gemini_url_context":
-			page, err = readViaGeminiURLContext(ctx, deps.Search, args.URL, args.Model, offset, maxChars)
+			page, err = readViaGeminiURLContext(ctx, urlCtxParams)
 		case "auto":
-			page, err = deps.Fetcher.FetchPage(ctx, args.URL, offset, maxChars)
+			page, err = deps.Fetcher.FetchPage(ctx, pageReq)
 			if err != nil && !errors.Is(err, fetch.ErrBlockedScheme) && !errors.Is(err, fetch.ErrBlockedHost) {
 				logger.Debug("direct HTTP fetch failed, falling back to Gemini URL Context", "url", args.URL, "error", err)
-				fbPage, fbErr := readViaGeminiURLContext(ctx, deps.Search, args.URL, args.Model, offset, maxChars)
+				fbPage, fbErr := readViaGeminiURLContext(ctx, urlCtxParams)
 				if fbErr == nil {
 					page = fbPage
 					err = nil
@@ -236,21 +248,29 @@ func New(deps Dependencies) *mcp.Server {
 	return server
 }
 
-func readViaGeminiURLContext(ctx context.Context, search SearchService, rawURL, model string, offset, maxChars int) (*fetch.PageResult, error) {
-	if search == nil {
+type urlContextReadParams struct {
+	search   SearchService
+	rawURL   string
+	model    string
+	offset   int
+	maxChars int
+}
+
+func readViaGeminiURLContext(ctx context.Context, p urlContextReadParams) (*fetch.PageResult, error) {
+	if p.search == nil {
 		return nil, errors.New("gemini URL context service is not configured")
 	}
-	res, err := search.ReadURLContext(ctx, rawURL, model)
+	res, err := p.search.ReadURLContext(ctx, p.rawURL, p.model)
 	if err != nil {
 		return nil, err
 	}
-	slice, total, truncated, nextOffset := fetch.SliceText(res.Content, offset, maxChars)
+	slice, total, truncated, nextOffset := fetch.SliceText(res.Content, p.offset, p.maxChars)
 	return &fetch.PageResult{
-		URL:        rawURL,
-		FinalURL:   rawURL,
+		URL:        p.rawURL,
+		FinalURL:   p.rawURL,
 		Content:    slice,
 		TotalChars: total,
-		Offset:     offset,
+		Offset:     p.offset,
 		Returned:   utf8.RuneCountInString(slice),
 		Truncated:  truncated,
 		NextOffset: nextOffset,

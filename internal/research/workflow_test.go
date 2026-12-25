@@ -37,14 +37,14 @@ func (m *mockBackend) Search(_ context.Context, req gemini.SearchRequest) (*gemi
 	}, nil
 }
 
-func (m *mockBackend) GenerateText(_ context.Context, _, _, prompt string) (string, error) {
-	if !strings.Contains(prompt, "Numbered Sources") {
+func (m *mockBackend) GenerateText(_ context.Context, req gemini.GenerateRequest) (string, error) {
+	if !strings.Contains(req.Prompt, "Numbered Sources") {
 		return "", nil
 	}
 	return "# Research Report\n\nSynthesized findings citing [1] and [2].", nil
 }
 
-func (m *mockBackend) GenerateJSON(_ context.Context, _, _, _ string, out any) error {
+func (m *mockBackend) GenerateJSON(_ context.Context, _ gemini.GenerateRequest, out any) error {
 	call := m.jsonCalls.Add(1)
 	if call == 1 {
 		// Planner output
@@ -58,7 +58,12 @@ func (m *mockBackend) GenerateJSON(_ context.Context, _, _, _ string, out any) e
 
 func TestADKResearchWorkflowStandardDepth(t *testing.T) {
 	backend := &mockBackend{}
-	wf := NewWorkflow(backend, "gemini-2.5-pro", "gemini-2.5-flash", 30*time.Second, nil)
+	wf := NewWorkflow(WorkflowConfig{
+		Backend:      backend,
+		DefaultModel: "gemini-2.5-pro",
+		SearchModel:  "gemini-2.5-flash",
+		Timeout:      30 * time.Second,
+	})
 
 	var progressSteps []float64
 	res, err := wf.Run(context.Background(), Request{

@@ -60,6 +60,20 @@ type URLContextResult struct {
 	TotalChars int    `json:"total_chars"`
 }
 
+// GenerateRequest defines parameters for a direct Gemini generation call.
+type GenerateRequest struct {
+	Model             string
+	SystemInstruction string
+	Prompt            string
+}
+
+// ClientOptions holds the dependencies needed to construct a Client.
+type ClientOptions struct {
+	Config  *config.Config
+	Fetcher *fetch.Fetcher
+	Logger  *slog.Logger
+}
+
 // Client wraps google.golang.org/genai for search, URL context, and generation.
 type Client struct {
 	genaiClient *genai.Client
@@ -70,19 +84,20 @@ type Client struct {
 
 // NewClient initializes a Gemini client configured for either the Gemini
 // Developer API or Vertex AI.
-func NewClient(ctx context.Context, cfg *config.Config, fetcher *fetch.Fetcher, logger *slog.Logger) (*Client, error) {
-	clientCfg := BuildClientConfig(cfg)
+func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
+	clientCfg := BuildClientConfig(opts.Config)
 	gc, err := genai.NewClient(ctx, clientCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create genai client: %w", err)
 	}
+	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Client{
 		genaiClient: gc,
-		cfg:         cfg,
-		fetcher:     fetcher,
+		cfg:         opts.Config,
+		fetcher:     opts.Fetcher,
 		logger:      logger,
 	}, nil
 }
@@ -115,7 +130,7 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 		model = c.cfg.SearchModel
 	}
 
-	prompt := buildSearchPrompt(query, req.Domains, req.ExcludeDomains, req.Recency)
+	prompt := buildSearchPrompt(req)
 
 	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), &genai.GenerateContentConfig{
 		Tools: []*genai.Tool{
@@ -136,7 +151,11 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 
 	summary := strings.TrimSpace(resp.Text())
 	rawCitations, searchQueries := extractGrounding(resp)
-	resolvedCitations := c.resolveCitations(ctx, rawCitations, req.Domains, req.ExcludeDomains)
+	resolvedCitations := c.resolveCitations(ctx, resolveCitationsParams{
+		raw:            rawCitations,
+		allowedDomains: req.Domains,
+		excludeDomains: req.ExcludeDomains,
+	})
 
 	res := &SearchResult{
 		Query:         query,
@@ -193,19 +212,20 @@ func (c *Client) ReadURLContext(ctx context.Context, targetURL, model string) (*
 }
 
 // GenerateText runs a standard Gemini text generation call without search tools.
-func (c *Client) GenerateText(ctx context.Context, model, systemInstruction, prompt string) (string, error) {
-	if strings.TrimSpace(model) == "" {
+func (c *Client) GenerateText(ctx context.Context, req GenerateRequest) (string, error) {
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
 		model = c.cfg.ResearchModel
 	}
 	var cfg *genai.GenerateContentConfig
-	if systemInstruction != "" {
+	if req.SystemInstruction != "" {
 		cfg = &genai.GenerateContentConfig{
 			SystemInstruction: &genai.Content{
-				Parts: []*genai.Part{genai.NewPartFromText(systemInstruction)},
+				Parts: []*genai.Part{genai.NewPartFromText(req.SystemInstruction)},
 			},
 		}
 	}
-	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(req.Prompt), cfg)
 	if err != nil {
 		return "", fmt.Errorf("gemini generate text failed: %w", err)
 	}
@@ -213,19 +233,20 @@ func (c *Client) GenerateText(ctx context.Context, model, systemInstruction, pro
 }
 
 // GenerateJSON runs a Gemini call requesting JSON output and unmarshals it into out.
-func (c *Client) GenerateJSON(ctx context.Context, model, systemInstruction, prompt string, out any) error {
-	if strings.TrimSpace(model) == "" {
+func (c *Client) GenerateJSON(ctx context.Context, req GenerateRequest, out any) error {
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
 		model = c.cfg.ResearchModel
 	}
 	cfg := &genai.GenerateContentConfig{
 		ResponseMIMEType: "application/json",
 	}
-	if systemInstruction != "" {
+	if req.SystemInstruction != "" {
 		cfg.SystemInstruction = &genai.Content{
-			Parts: []*genai.Part{genai.NewPartFromText(systemInstruction)},
+			Parts: []*genai.Part{genai.NewPartFromText(req.SystemInstruction)},
 		}
 	}
-	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(req.Prompt), cfg)
 	if err != nil {
 		return fmt.Errorf("gemini generate json failed: %w", err)
 	}
@@ -241,14 +262,14 @@ func (c *Client) GenerateJSON(ctx context.Context, model, systemInstruction, pro
 	return nil
 }
 
-func buildSearchPrompt(query string, domains, excludeDomains []string, recency string) string {
+func buildSearchPrompt(req SearchRequest) string {
 	var b strings.Builder
-	b.WriteString(query)
+	b.WriteString(strings.TrimSpace(req.Query))
 
 	var hints []string
-	if len(domains) > 0 {
+	if len(req.Domains) > 0 {
 		var clean []string
-		for _, d := range domains {
+		for _, d := range req.Domains {
 			if d = strings.TrimSpace(d); d != "" {
 				clean = append(clean, "site:"+d)
 			}
@@ -257,9 +278,9 @@ func buildSearchPrompt(query string, domains, excludeDomains []string, recency s
 			hints = append(hints, "Prefer sources matching: "+strings.Join(clean, " OR "))
 		}
 	}
-	if len(excludeDomains) > 0 {
+	if len(req.ExcludeDomains) > 0 {
 		var clean []string
-		for _, d := range excludeDomains {
+		for _, d := range req.ExcludeDomains {
 			if d = strings.TrimSpace(d); d != "" {
 				clean = append(clean, "-site:"+d)
 			}
@@ -268,7 +289,7 @@ func buildSearchPrompt(query string, domains, excludeDomains []string, recency s
 			hints = append(hints, "Exclude domains: "+strings.Join(clean, " "))
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(recency)) {
+	switch strings.ToLower(strings.TrimSpace(req.Recency)) {
 	case "day":
 		hints = append(hints, "Focus on results from the past 24 hours.")
 	case "week":
@@ -313,13 +334,19 @@ func extractGrounding(resp *genai.GenerateContentResponse) ([]Citation, []string
 	return citations, queries
 }
 
-func (c *Client) resolveCitations(ctx context.Context, raw []Citation, allowedDomains, excludeDomains []string) []Citation {
-	if len(raw) == 0 {
+type resolveCitationsParams struct {
+	raw            []Citation
+	allowedDomains []string
+	excludeDomains []string
+}
+
+func (c *Client) resolveCitations(ctx context.Context, p resolveCitationsParams) []Citation {
+	if len(p.raw) == 0 {
 		return nil
 	}
-	resolved := make([]Citation, len(raw))
+	resolved := make([]Citation, len(p.raw))
 	var wg sync.WaitGroup
-	for i, cit := range raw {
+	for i, cit := range p.raw {
 		wg.Add(1)
 		go func(idx int, item Citation) {
 			defer wg.Done()
@@ -338,7 +365,7 @@ func (c *Client) resolveCitations(ctx context.Context, raw []Citation, allowedDo
 		if _, dup := seen[item.URL]; dup {
 			continue
 		}
-		if !matchesDomainFilters(item.URL, allowedDomains, excludeDomains) {
+		if !matchesDomainFilters(item.URL, p.allowedDomains, p.excludeDomains) {
 			continue
 		}
 		seen[item.URL] = struct{}{}
@@ -362,7 +389,11 @@ func (c *Client) fetchTopPages(ctx context.Context, citations []Citation, maxCha
 		wg.Add(1)
 		go func(idx int, target string) {
 			defer wg.Done()
-			page, err := c.fetcher.FetchPage(ctx, target, 0, maxChars)
+			page, err := c.fetcher.FetchPage(ctx, fetch.PageRequest{
+				URL:      target,
+				Offset:   0,
+				MaxChars: maxChars,
+			})
 			if err != nil {
 				results[idx] = outcome{err: &PageFetchError{URL: target, Error: err.Error()}}
 				return
