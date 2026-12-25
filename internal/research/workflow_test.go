@@ -64,8 +64,8 @@ func TestADKResearchWorkflowStandardDepth(t *testing.T) {
 	backend := &mockBackend{}
 	wf := NewWorkflow(WorkflowConfig{
 		Backend:      backend,
-		DefaultModel: "gemini-2.5-pro",
-		SearchModel:  "gemini-2.5-flash",
+		DefaultModel: "gemini-4-neon",
+		SearchModel:  "gemini-4-hydrogen",
 		Timeout:      30 * time.Second,
 	})
 

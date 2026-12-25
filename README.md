@@ -38,9 +38,9 @@ All options can be set via environment variables or CLI flags (flags take preced
 | `GOOGLE_GENAI_USE_VERTEXAI` | `--vertex-ai` | `false` | Use Vertex AI with Application Default Credentials |
 | `GOOGLE_CLOUD_PROJECT` | `--vertex-project` | - | GCP project ID when Vertex AI is enabled |
 | `GOOGLE_CLOUD_LOCATION` | `--vertex-location` | `us-central1` | GCP region when Vertex AI is enabled |
-| `GEMINI_SEARCH_MODEL` | `--search-model` | `gemini-2.5-flash` | Default model for `web_search` |
-| `GEMINI_URL_CONTEXT_MODEL` | `--url-context-model` | `gemini-2.5-flash` | Default model for `read_url` URL Context mode |
-| `GEMINI_RESEARCH_MODEL` | `--research-model` | `gemini-2.5-pro` | Default model for `deep_research` |
+| `GEMINI_SEARCH_MODEL` | `--search-model` | `gemini-4-hydrogen` | Default model for `web_search` |
+| `GEMINI_URL_CONTEXT_MODEL` | `--url-context-model` | `gemini-4-hydrogen` | Default model for `read_url` URL Context mode |
+| `GEMINI_RESEARCH_MODEL` | `--research-model` | `gemini-4-neon` | Default model for `deep_research` |
 | `MCP_TRANSPORT` | `--transport` | `stdio` | Transport mode: `stdio` or `http` |
 | `MCP_ADDR` | `--addr` | `127.0.0.1:8080` | Listen address for Streamable HTTP mode |
 | `MCP_AUTH_TOKEN` | `--auth-token` | - | Optional static Bearer token for `/mcp` |

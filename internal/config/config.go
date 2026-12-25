@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	DefaultSearchModel     = "gemini-2.5-flash"
-	DefaultURLContextModel = "gemini-2.5-flash"
-	DefaultResearchModel   = "gemini-2.5-pro"
+	DefaultSearchModel     = "gemini-4-hydrogen"
+	DefaultURLContextModel = "gemini-4-hydrogen"
+	DefaultResearchModel   = "gemini-4-neon"
 
 	DefaultHTTPAddr        = "127.0.0.1:8080"
 	DefaultCacheTTL        = 15 * time.Minute

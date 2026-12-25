@@ -20,7 +20,7 @@ type stubSearch struct{}
 func (stubSearch) Search(_ context.Context, req gemini.SearchRequest) (*gemini.SearchResult, error) {
 	return &gemini.SearchResult{
 		Query:   req.Query,
-		Model:   "gemini-2.5-flash",
+		Model:   "gemini-4-hydrogen",
 		Summary: "Summary for " + req.Query,
 		Citations: []gemini.Citation{
 			{Index: 1, Title: "Example", URL: "https://example.com"},
@@ -35,7 +35,7 @@ func (stubSearch) ReadURLContext(
 ) (*gemini.URLContextResult, error) {
 	return &gemini.URLContextResult{
 		URL:        targetURL,
-		Model:      "gemini-2.5-flash",
+		Model:      "gemini-4-hydrogen",
 		Content:    "Extracted via Gemini URL Context from " + targetURL,
 		TotalChars: 42,
 	}, nil
@@ -75,7 +75,7 @@ func (stubResearch) Run(
 	return &research.Result{
 		Query:      req.Query,
 		Depth:      "quick",
-		Model:      "gemini-2.5-pro",
+		Model:      "gemini-4-neon",
 		Report:     "Deep research report for " + req.Query,
 		SubQueries: []string{req.Query},
 		Citations:  []gemini.Citation{{Index: 1, Title: "Ref", URL: "https://example.com/ref"}},
