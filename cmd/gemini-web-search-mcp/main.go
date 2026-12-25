@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/cache"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/config"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/fetch"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/gemini"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/mcpserver"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/research"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	cfg, err := config.Parse(args)
+	if err != nil {
+		return err
+	}
+
+	logger := newLogger(cfg.LogLevel, cfg.LogFormat)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var store cache.Store = cache.NopCache{}
+	if cfg.CacheEnabled {
+		dc, err := cache.NewDiskCache(cfg.CacheDir, cfg.CacheTTL, cfg.CacheMaxBytes)
+		if err != nil {
+			return fmt.Errorf("initialize disk cache: %w", err)
+		}
+		store = dc
+		stats := dc.Stats()
+		logger.Info("disk cache initialized",
+			"dir", cfg.CacheDir,
+			"entries", stats.Entries,
+			"bytes", stats.TotalBytes,
+			"max_bytes", stats.MaxBytes,
+		)
+	}
+
+	fetcher := fetch.New(fetch.Config{
+		Timeout:         cfg.FetchTimeout,
+		MaxBytes:        cfg.FetchMaxBytes,
+		DefaultMaxChars: cfg.MaxCharsPerPage,
+		AllowPrivateIPs: cfg.AllowPrivateIPs,
+		UserAgent:       cfg.UserAgent,
+		CacheTTL:        cfg.CacheTTL,
+	}, store, logger)
+
+	geminiClient, err := gemini.NewClient(ctx, cfg, fetcher, logger)
+	if err != nil {
+		return err
+	}
+
+	researchWorkflow := research.NewWorkflow(
+		geminiClient,
+		cfg.ResearchModel,
+		cfg.SearchModel,
+		cfg.ResearchTimeout,
+		logger,
+	)
+
+	server := mcpserver.New(mcpserver.Dependencies{
+		Config:   cfg,
+		Search:   geminiClient,
+		Fetcher:  fetcher,
+		Research: researchWorkflow,
+		Logger:   logger,
+	})
+
+	switch cfg.Transport {
+	case "stdio":
+		logger.Info("starting MCP server over stdio",
+			"search_model", cfg.SearchModel,
+			"research_model", cfg.ResearchModel,
+			"vertex_ai", cfg.UseVertexAI,
+		)
+		return server.Run(ctx, &mcp.StdioTransport{})
+
+	case "http":
+		return runHTTP(ctx, cfg, server, logger)
+
+	default:
+		return fmt.Errorf("unsupported transport: %s", cfg.Transport)
+	}
+}
+
+func runHTTP(ctx context.Context, cfg *config.Config, server *mcp.Server, logger *slog.Logger) error {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+		return server
+	}, &mcp.StreamableHTTPOptions{})
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcpserver.BearerAuthMiddleware(cfg.AuthToken, mcpHandler))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+
+	httpServer := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("starting MCP server over Streamable HTTP",
+			"addr", cfg.Addr,
+			"auth_enabled", cfg.AuthToken != "",
+			"search_model", cfg.SearchModel,
+			"research_model", cfg.ResearchModel,
+			"vertex_ai", cfg.UseVertexAI,
+		)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		logger.Info("shutting down HTTP server")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return httpServer.Shutdown(shutdownCtx)
+	}
+}
+
+func newLogger(levelStr, formatStr string) *slog.Logger {
+	var level slog.Level
+	switch strings.ToLower(strings.TrimSpace(levelStr)) {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn", "warning":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	default:
+		level = slog.LevelInfo
+	}
+
+	opts := &slog.HandlerOptions{Level: level}
+	// Always write logs to stderr so stdout stays clean for stdio JSON-RPC frames.
+	var handler slog.Handler
+	if strings.ToLower(strings.TrimSpace(formatStr)) == "json" {
+		handler = slog.NewJSONHandler(os.Stderr, opts)
+	} else {
+		handler = slog.NewTextHandler(os.Stderr, opts)
+	}
+	return slog.New(handler)
+}

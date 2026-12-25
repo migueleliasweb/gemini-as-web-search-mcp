@@ -1,0 +1,419 @@
+package gemini
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"sync"
+
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/config"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/fetch"
+	"google.golang.org/genai"
+)
+
+// Citation represents a grounded web source returned by Gemini Google Search.
+type Citation struct {
+	Index       int    `json:"index"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	OriginalURI string `json:"original_uri,omitempty"`
+}
+
+// SearchRequest defines parameters for a grounded Gemini web search.
+type SearchRequest struct {
+	Query          string
+	Domains        []string
+	ExcludeDomains []string
+	Recency        string // "", "day", "week", "month", "year"
+	FetchTopN      int
+	MaxChars       int
+	Model          string
+}
+
+// SearchResult holds the grounded summary, resolved citations, search queries,
+// and optionally the full fetched pages for top cited sources.
+type SearchResult struct {
+	Query         string              `json:"query"`
+	Model         string              `json:"model"`
+	Summary       string              `json:"summary"`
+	SearchQueries []string            `json:"search_queries,omitempty"`
+	Citations     []Citation          `json:"citations,omitempty"`
+	Pages         []*fetch.PageResult `json:"pages,omitempty"`
+	FetchErrors   []PageFetchError    `json:"fetch_errors,omitempty"`
+}
+
+// PageFetchError records a non-fatal error fetching one of the top-N pages.
+type PageFetchError struct {
+	URL   string `json:"url"`
+	Error string `json:"error"`
+}
+
+// URLContextResult holds content extracted via Gemini's built-in URL Context tool.
+type URLContextResult struct {
+	URL        string `json:"url"`
+	Model      string `json:"model"`
+	Content    string `json:"content"`
+	TotalChars int    `json:"total_chars"`
+}
+
+// Client wraps google.golang.org/genai for search, URL context, and generation.
+type Client struct {
+	genaiClient *genai.Client
+	cfg         *config.Config
+	fetcher     *fetch.Fetcher
+	logger      *slog.Logger
+}
+
+// NewClient initializes a Gemini client configured for either the Gemini
+// Developer API or Vertex AI.
+func NewClient(ctx context.Context, cfg *config.Config, fetcher *fetch.Fetcher, logger *slog.Logger) (*Client, error) {
+	clientCfg := BuildClientConfig(cfg)
+	gc, err := genai.NewClient(ctx, clientCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create genai client: %w", err)
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Client{
+		genaiClient: gc,
+		cfg:         cfg,
+		fetcher:     fetcher,
+		logger:      logger,
+	}, nil
+}
+
+// BuildClientConfig constructs the *genai.ClientConfig from runtime Config.
+func BuildClientConfig(cfg *config.Config) *genai.ClientConfig {
+	if cfg.UseVertexAI {
+		return &genai.ClientConfig{
+			Backend:  genai.BackendVertexAI,
+			Project:  cfg.VertexProject,
+			Location: cfg.VertexLocation,
+		}
+	}
+	return &genai.ClientConfig{
+		Backend: genai.BackendGeminiAPI,
+		APIKey:  cfg.APIKey,
+	}
+}
+
+// Search runs a Gemini Google Search grounded query, resolves redirect URLs,
+// applies domain filtering, and optionally fetches the full content of the top N
+// cited pages concurrently.
+func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, error) {
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		return nil, errors.New("query is required")
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = c.cfg.SearchModel
+	}
+
+	prompt := buildSearchPrompt(query, req.Domains, req.ExcludeDomains, req.Recency)
+
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), &genai.GenerateContentConfig{
+		Tools: []*genai.Tool{
+			{GoogleSearch: &genai.GoogleSearch{}},
+		},
+		SystemInstruction: &genai.Content{
+			Parts: []*genai.Part{
+				genai.NewPartFromText(
+					"You are a precise web research assistant. Use Google Search to answer the user's query with accurate, up-to-date facts. " +
+						"Provide a concise, well-structured summary grounded strictly in the search results. Do not fabricate URLs or facts.",
+				),
+			},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("gemini search failed: %w", err)
+	}
+
+	summary := strings.TrimSpace(resp.Text())
+	rawCitations, searchQueries := extractGrounding(resp)
+	resolvedCitations := c.resolveCitations(ctx, rawCitations, req.Domains, req.ExcludeDomains)
+
+	res := &SearchResult{
+		Query:         query,
+		Model:         model,
+		Summary:       summary,
+		SearchQueries: searchQueries,
+		Citations:     resolvedCitations,
+	}
+
+	if req.FetchTopN > 0 && c.fetcher != nil && len(resolvedCitations) > 0 {
+		limit := min(req.FetchTopN, len(resolvedCitations))
+		maxChars := req.MaxChars
+		if maxChars <= 0 {
+			maxChars = c.cfg.MaxCharsPerPage
+		}
+		pages, fetchErrs := c.fetchTopPages(ctx, resolvedCitations[:limit], maxChars)
+		res.Pages = pages
+		res.FetchErrors = fetchErrs
+	}
+
+	return res, nil
+}
+
+// ReadURLContext uses Gemini's built-in URLContext tool to fetch and extract
+// comprehensive content from a URL (useful for PDFs or pages blocked to direct HTTP).
+func (c *Client) ReadURLContext(ctx context.Context, targetURL, model string) (*URLContextResult, error) {
+	if _, err := fetch.ValidateURL(targetURL); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(model) == "" {
+		model = c.cfg.URLContextModel
+	}
+
+	prompt := fmt.Sprintf(
+		"Read the full content of %s and return a comprehensive, faithful Markdown extraction of its main content, preserving key facts, headings, tables, and code blocks. Do not add outside speculation.",
+		targetURL,
+	)
+
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), &genai.GenerateContentConfig{
+		Tools: []*genai.Tool{
+			{URLContext: &genai.URLContext{}},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("gemini url context failed: %w", err)
+	}
+	content := strings.TrimSpace(resp.Text())
+	return &URLContextResult{
+		URL:        targetURL,
+		Model:      model,
+		Content:    content,
+		TotalChars: len([]rune(content)),
+	}, nil
+}
+
+// GenerateText runs a standard Gemini text generation call without search tools.
+func (c *Client) GenerateText(ctx context.Context, model, systemInstruction, prompt string) (string, error) {
+	if strings.TrimSpace(model) == "" {
+		model = c.cfg.ResearchModel
+	}
+	var cfg *genai.GenerateContentConfig
+	if systemInstruction != "" {
+		cfg = &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{
+				Parts: []*genai.Part{genai.NewPartFromText(systemInstruction)},
+			},
+		}
+	}
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+	if err != nil {
+		return "", fmt.Errorf("gemini generate text failed: %w", err)
+	}
+	return strings.TrimSpace(resp.Text()), nil
+}
+
+// GenerateJSON runs a Gemini call requesting JSON output and unmarshals it into out.
+func (c *Client) GenerateJSON(ctx context.Context, model, systemInstruction, prompt string, out any) error {
+	if strings.TrimSpace(model) == "" {
+		model = c.cfg.ResearchModel
+	}
+	cfg := &genai.GenerateContentConfig{
+		ResponseMIMEType: "application/json",
+	}
+	if systemInstruction != "" {
+		cfg.SystemInstruction = &genai.Content{
+			Parts: []*genai.Part{genai.NewPartFromText(systemInstruction)},
+		}
+	}
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+	if err != nil {
+		return fmt.Errorf("gemini generate json failed: %w", err)
+	}
+	raw := strings.TrimSpace(resp.Text())
+	// Strip accidental markdown code fences if present.
+	raw = strings.TrimPrefix(raw, "```json")
+	raw = strings.TrimPrefix(raw, "```")
+	raw = strings.TrimSuffix(raw, "```")
+	raw = strings.TrimSpace(raw)
+	if err := json.Unmarshal([]byte(raw), out); err != nil {
+		return fmt.Errorf("unmarshal gemini json response: %w", err)
+	}
+	return nil
+}
+
+func buildSearchPrompt(query string, domains, excludeDomains []string, recency string) string {
+	var b strings.Builder
+	b.WriteString(query)
+
+	var hints []string
+	if len(domains) > 0 {
+		var clean []string
+		for _, d := range domains {
+			if d = strings.TrimSpace(d); d != "" {
+				clean = append(clean, "site:"+d)
+			}
+		}
+		if len(clean) > 0 {
+			hints = append(hints, "Prefer sources matching: "+strings.Join(clean, " OR "))
+		}
+	}
+	if len(excludeDomains) > 0 {
+		var clean []string
+		for _, d := range excludeDomains {
+			if d = strings.TrimSpace(d); d != "" {
+				clean = append(clean, "-site:"+d)
+			}
+		}
+		if len(clean) > 0 {
+			hints = append(hints, "Exclude domains: "+strings.Join(clean, " "))
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(recency)) {
+	case "day":
+		hints = append(hints, "Focus on results from the past 24 hours.")
+	case "week":
+		hints = append(hints, "Focus on results from the past week.")
+	case "month":
+		hints = append(hints, "Focus on results from the past month.")
+	case "year":
+		hints = append(hints, "Focus on results from the past year.")
+	}
+
+	if len(hints) > 0 {
+		b.WriteString("\n\nSearch constraints:\n- ")
+		b.WriteString(strings.Join(hints, "\n- "))
+	}
+	return b.String()
+}
+
+func extractGrounding(resp *genai.GenerateContentResponse) ([]Citation, []string) {
+	if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0].GroundingMetadata == nil {
+		return nil, nil
+	}
+	gm := resp.Candidates[0].GroundingMetadata
+	queries := append([]string(nil), gm.WebSearchQueries...)
+
+	var citations []Citation
+	seen := make(map[string]struct{})
+	for _, chunk := range gm.GroundingChunks {
+		if chunk == nil || chunk.Web == nil || strings.TrimSpace(chunk.Web.URI) == "" {
+			continue
+		}
+		uri := strings.TrimSpace(chunk.Web.URI)
+		if _, dup := seen[uri]; dup {
+			continue
+		}
+		seen[uri] = struct{}{}
+		citations = append(citations, Citation{
+			Title:       strings.TrimSpace(chunk.Web.Title),
+			URL:         uri,
+			OriginalURI: uri,
+		})
+	}
+	return citations, queries
+}
+
+func (c *Client) resolveCitations(ctx context.Context, raw []Citation, allowedDomains, excludeDomains []string) []Citation {
+	if len(raw) == 0 {
+		return nil
+	}
+	resolved := make([]Citation, len(raw))
+	var wg sync.WaitGroup
+	for i, cit := range raw {
+		wg.Add(1)
+		go func(idx int, item Citation) {
+			defer wg.Done()
+			if c.fetcher != nil && isGroundingRedirect(item.URL) {
+				item.URL = c.fetcher.ResolveRedirect(ctx, item.URL)
+			}
+			resolved[idx] = item
+		}(i, cit)
+	}
+	wg.Wait()
+
+	// Deduplicate by resolved URL and apply domain allow/exclude filters.
+	var out []Citation
+	seen := make(map[string]struct{})
+	for _, item := range resolved {
+		if _, dup := seen[item.URL]; dup {
+			continue
+		}
+		if !matchesDomainFilters(item.URL, allowedDomains, excludeDomains) {
+			continue
+		}
+		seen[item.URL] = struct{}{}
+		item.Index = len(out) + 1
+		if item.OriginalURI == item.URL {
+			item.OriginalURI = ""
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (c *Client) fetchTopPages(ctx context.Context, citations []Citation, maxChars int) ([]*fetch.PageResult, []PageFetchError) {
+	type outcome struct {
+		page *fetch.PageResult
+		err  *PageFetchError
+	}
+	results := make([]outcome, len(citations))
+	var wg sync.WaitGroup
+	for i, cit := range citations {
+		wg.Add(1)
+		go func(idx int, target string) {
+			defer wg.Done()
+			page, err := c.fetcher.FetchPage(ctx, target, 0, maxChars)
+			if err != nil {
+				results[idx] = outcome{err: &PageFetchError{URL: target, Error: err.Error()}}
+				return
+			}
+			results[idx] = outcome{page: page}
+		}(i, cit.URL)
+	}
+	wg.Wait()
+
+	var pages []*fetch.PageResult
+	var errs []PageFetchError
+	for _, r := range results {
+		if r.page != nil {
+			pages = append(pages, r.page)
+		} else if r.err != nil {
+			errs = append(errs, *r.err)
+		}
+	}
+	return pages, errs
+}
+
+func isGroundingRedirect(rawURL string) bool {
+	return strings.Contains(rawURL, "vertexaisearch.cloud.google.com/grounding-api-redirect/")
+}
+
+func matchesDomainFilters(rawURL string, allowed, excluded []string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return len(allowed) == 0
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, ex := range excluded {
+		ex = strings.ToLower(strings.TrimSpace(ex))
+		if ex == "" {
+			continue
+		}
+		if host == ex || strings.HasSuffix(host, "."+ex) {
+			return false
+		}
+	}
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, al := range allowed {
+		al = strings.ToLower(strings.TrimSpace(al))
+		if al == "" {
+			continue
+		}
+		if host == al || strings.HasSuffix(host, "."+al) {
+			return true
+		}
+	}
+	return false
+}
