@@ -1,0 +1,25 @@
+gemini-as-web-search-mcp has been deployed.
+
+In-cluster MCP endpoint:
+  http://{{ include "gemini-as-web-search-mcp.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/mcp
+
+Health check endpoint:
+  http://{{ include "gemini-as-web-search-mcp.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/healthz
+
+{{- if .Values.config.vertexAI.enabled }}
+Backend: Vertex AI (project={{ .Values.config.vertexAI.project }}, location={{ .Values.config.vertexAI.location }})
+{{- else if include "gemini-as-web-search-mcp.secretName" . }}
+Backend: Gemini Developer API (credentials from Secret {{ include "gemini-as-web-search-mcp.secretName" . }})
+{{- else }}
+WARNING: Neither config.vertexAI.enabled nor secrets.existingSecret/secrets.create is configured.
+Provide GEMINI_API_KEY via secrets.existingSecret or enable config.vertexAI.enabled.
+{{- end }}
+{{- if .Values.cilium.networkPolicy.enabled }}
+Cilium: CiliumNetworkPolicy enabled{{- if or .Values.cilium.networkPolicy.allowIstioSidecar .Values.istio.enabled }} (with Istio sidecar coexistence rules){{- end }}
+{{- end }}
+{{- if .Values.cilium.httpRoute.enabled }}
+Cilium: Gateway API HTTPRoute enabled
+{{- end }}
+{{- if .Values.istio.enabled }}
+Istio: Mesh integration enabled (VirtualService={{ .Values.istio.virtualService.enabled }}, DestinationRule={{ .Values.istio.destinationRule.enabled }}, PeerAuthentication={{ .Values.istio.peerAuthentication.enabled }}, AuthorizationPolicy={{ .Values.istio.authorizationPolicy.enabled }}, ServiceEntry={{ .Values.istio.serviceEntry.enabled }})
+{{- end }}

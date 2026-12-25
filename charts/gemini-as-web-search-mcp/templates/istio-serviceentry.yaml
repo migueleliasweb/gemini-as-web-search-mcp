@@ -1,0 +1,32 @@
+{{- if and .Values.istio.enabled .Values.istio.serviceEntry.enabled }}
+{{- $hosts := list -}}
+{{- range .Values.istio.serviceEntry.hosts }}
+  {{- $hosts = append $hosts . }}
+{{- end }}
+{{- if and .Values.config.vertexAI.enabled .Values.config.vertexAI.location }}
+  {{- $vertexHost := printf "%s-aiplatform.googleapis.com" .Values.config.vertexAI.location }}
+  {{- if not (has $vertexHost $hosts) }}
+    {{- $hosts = append $hosts $vertexHost }}
+  {{- end }}
+{{- end }}
+{{- range .Values.istio.serviceEntry.extraHosts }}
+  {{- if not (has . $hosts) }}
+    {{- $hosts = append $hosts . }}
+  {{- end }}
+{{- end }}
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}-egress
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+spec:
+  hosts:
+    {{- toYaml $hosts | nindent 4 }}
+  location: MESH_EXTERNAL
+  ports:
+    - number: 443
+      name: https
+      protocol: TLS
+  resolution: {{ .Values.istio.serviceEntry.resolution }}
+{{- end }}

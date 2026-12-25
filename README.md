@@ -51,9 +51,36 @@ All options can be set via environment variables or CLI flags (flags take preced
 
 ## Deploying to Kubernetes
 
-An example `Deployment` and `Service` manifest (Streamable HTTP mode, non-root container, `/healthz` probes, and `emptyDir` cache volume) is available in [docs/kubernetes.yaml](docs/kubernetes.yaml).
+### Using Helm (Recommended)
 
-Create the secret and apply the manifest:
+A Helm v3 chart is available in [charts/gemini-as-web-search-mcp](charts/gemini-as-web-search-mcp) with hardened defaults, pluggable cache storage (`emptyDir`, `existingClaim`, `custom`, or `none`), and optional, independent integrations for **Cilium** and **Istio** (which can be enabled individually or together).
+
+```bash
+kubectl create secret generic gemini-web-search-mcp-secrets \
+  --from-literal=GEMINI_API_KEY="your-gemini-api-key" \
+  --from-literal=MCP_AUTH_TOKEN="your-bearer-token"
+
+helm upgrade --install gemini-web-search-mcp ./charts/gemini-as-web-search-mcp \
+  --set secrets.existingSecret=gemini-web-search-mcp-secrets
+```
+
+Enable optional **Cilium** (`CiliumNetworkPolicy` + Gateway API `HTTPRoute`) and/or **Istio** (`VirtualService`, `DestinationRule`, `PeerAuthentication`, `AuthorizationPolicy`, `ServiceEntry`):
+
+```bash
+helm upgrade --install gemini-web-search-mcp ./charts/gemini-as-web-search-mcp \
+  --set secrets.existingSecret=gemini-web-search-mcp-secrets \
+  --set cilium.networkPolicy.enabled=true \
+  --set istio.enabled=true \
+  --set istio.peerAuthentication.enabled=true \
+  --set istio.destinationRule.enabled=true \
+  --set istio.virtualService.enabled=true
+```
+
+When both Cilium and Istio are enabled, `CiliumNetworkPolicy` automatically allows `istiod` xDS (`15012`) and Envoy sidecar probe/metrics ports (`15021`, `15090`).
+
+### Using Plain Manifests
+
+An example `Deployment` and `Service` manifest (Streamable HTTP mode, non-root container, `/healthz` probes, and `emptyDir` cache volume) is available in [docs/kubernetes.yaml](docs/kubernetes.yaml).
 
 ```bash
 kubectl create secret generic gemini-web-search-mcp-secrets \
@@ -63,4 +90,4 @@ kubectl create secret generic gemini-web-search-mcp-secrets \
 kubectl apply -f docs/kubernetes.yaml
 ```
 
-MCP clients inside the cluster can connect to `http://gemini-web-search-mcp.<namespace>.svc.cluster.local/mcp` with `Authorization: Bearer <MCP_AUTH_TOKEN>`. For Vertex AI instead of `GEMINI_API_KEY`, configure Workload Identity on the Pod's `ServiceAccount` and set `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`, and `GOOGLE_CLOUD_LOCATION`.
+MCP clients inside the cluster can connect to `http://gemini-web-search-mcp.<namespace>.svc.cluster.local/mcp` with `Authorization: Bearer <MCP_AUTH_TOKEN>`. For Vertex AI instead of `GEMINI_API_KEY`, configure Workload Identity on the Pod's `ServiceAccount` and set `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`, and `GOOGLE_CLOUD_LOCATION` (or `config.vertexAI.enabled=true` in the Helm chart).

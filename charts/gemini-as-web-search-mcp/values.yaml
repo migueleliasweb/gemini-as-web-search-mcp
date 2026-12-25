@@ -1,0 +1,227 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/your-org/gemini-as-web-search-mcp
+  pullPolicy: IfNotPresent
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: true
+  # Annotations (for example, GKE Workload Identity iam.gke.io/gcp-service-account).
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+  appProtocol: http
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+probes:
+  readiness:
+    enabled: true
+    initialDelaySeconds: 2
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    enabled: true
+    initialDelaySeconds: 5
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# Application configuration mapped to environment variables and CLI flags.
+config:
+  addr: "0.0.0.0:8080"
+  models:
+    search: "gemini-4-hydrogen"
+    urlContext: "gemini-4-hydrogen"
+    research: "gemini-4-neon"
+  vertexAI:
+    enabled: false
+    project: ""
+    location: "us-central1"
+  cache:
+    enabled: true
+    dir: "/var/cache/gemini-web-search-mcp"
+    ttl: "15m"
+    maxBytes: 268435456
+  fetch:
+    timeout: "15s"
+    maxBytes: 5242880
+    maxCharsPerPage: 20000
+    allowPrivateIPs: false
+  research:
+    timeout: "3m"
+  logging:
+    level: "info"
+    format: "json"
+  extraEnv: []
+
+# Optional / pluggable storage for the disk-backed cache.
+# Supported types:
+#   - "emptyDir": mounts an ephemeral emptyDir volume at config.cache.dir
+#   - "existingClaim": mounts an existing PersistentVolumeClaim
+#   - "custom": uses cache.volume.custom as the raw Kubernetes volume spec
+#   - "none": does not mount a managed cache volume (use extraVolumes/extraVolumeMounts or disable cache)
+cache:
+  volume:
+    type: "emptyDir"
+    emptyDir:
+      sizeLimit: 512Mi
+    existingClaim: ""
+    custom: {}
+
+# Credentials for Gemini Developer API and optional MCP Bearer token auth.
+# For production, prefer secrets.existingSecret (managed by External Secrets, Vault, etc.).
+secrets:
+  existingSecret: ""
+  create: false
+  geminiApiKey: ""
+  mcpAuthToken: ""
+  geminiApiKeyKey: "GEMINI_API_KEY"
+  mcpAuthTokenKey: "MCP_AUTH_TOKEN"
+  # Set to false if MCP_AUTH_TOKEN is intentionally omitted from the secret.
+  includeAuthToken: true
+
+extraVolumes: []
+extraVolumeMounts: []
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+  targetMemoryUtilizationPercentage: 80
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  # maxUnavailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# ---------------------------------------------------------------------------
+# Optional Cilium integration (can be enabled independently or alongside Istio)
+# ---------------------------------------------------------------------------
+cilium:
+  networkPolicy:
+    enabled: false
+    # Set to true (or enable istio.enabled) to allow Istio control plane xDS (15012)
+    # and sidecar health/metrics ports (15021, 15090) when running Cilium + Istio together.
+    allowIstioSidecar: false
+    istioNamespace: "istio-system"
+    ingress:
+      # Restrict who can call port 8080. By default allows cluster-internal pods.
+      fromEndpoints:
+        - {}
+      fromEntities: []
+      # Optional L7 HTTP filtering for /mcp and /healthz.
+      l7HttpRules: false
+    egress:
+      dnsNamespace: "kube-system"
+      dnsLabels:
+        k8s-app: kube-dns
+      # Allow HTTPS to Gemini Developer API and Vertex AI endpoints.
+      geminiFQDNs:
+        - matchName: "generativelanguage.googleapis.com"
+        - matchPattern: "*.googleapis.com"
+      # Allow outbound HTTP(S) to public internet ("world") for read_url / top-N fetch.
+      # Cilium's "world" entity blocks cluster/private CIDRs at the eBPF layer.
+      allowWorldWebFetch: true
+      # Additional explicit egress FQDNs (useful if allowWorldWebFetch is false).
+      extraFQDNs: []
+  # Optional Gateway API HTTPRoute (gateway.networking.k8s.io/v1) for Cilium Gateway.
+  httpRoute:
+    enabled: false
+    annotations: {}
+    parentRefs: []
+      # - name: cilium-gateway
+      #   namespace: kube-system
+    hostnames: []
+      # - mcp.example.com
+    pathPrefix: "/mcp"
+    requestTimeout: "240s"
+
+# ---------------------------------------------------------------------------
+# Optional Istio integration (can be enabled independently or alongside Cilium)
+# Uses modern stable APIs: networking.istio.io/v1 and security.istio.io/v1
+# ---------------------------------------------------------------------------
+istio:
+  # Master flag indicating Istio mesh participation (also informs CiliumNetworkPolicy coexistence).
+  enabled: false
+  # Optional explicit sidecar injection annotation: "", "true", or "false".
+  sidecarInject: ""
+  virtualService:
+    enabled: false
+    hosts: []
+      # - mcp.example.com
+    gateways: []
+      # - istio-system/main-gateway
+    pathPrefix: "/mcp"
+    # Long default timeout so synchronous deep_research streams are not prematurely terminated.
+    timeout: "240s"
+    retries:
+      attempts: 0
+      perTryTimeout: "30s"
+  destinationRule:
+    enabled: false
+    tlsMode: "ISTIO_MUTUAL"
+    connectionPool:
+      tcp:
+        maxConnections: 100
+      http:
+        h2UpgradePolicy: "UPGRADE"
+  peerAuthentication:
+    enabled: false
+    mtlsMode: "STRICT"
+  authorizationPolicy:
+    enabled: false
+    # Example principals: ["cluster.local/ns/agents/sa/agent-runner"]
+    allowedPrincipals: []
+    # Example namespaces: ["agents"]
+    allowedNamespaces: []
+    allowHealthz: true
+  serviceEntry:
+    enabled: false
+    # Helpful for Istio meshes configured with outboundTrafficPolicy.mode=REGISTRY_ONLY.
+    hosts:
+      - "generativelanguage.googleapis.com"
+    extraHosts: []
+    resolution: "DNS"

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: gemini-as-web-search-mcp
+description: Helm chart for deploying gemini-as-web-search-mcp in Streamable HTTP mode with optional Cilium and Istio integrations.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - mcp
+  - gemini
+  - web-search
+  - cilium
+  - istio
+home: https://github.com/migueleliasweb/gemini-as-web-search-mcp
+sources:
+  - https://github.com/migueleliasweb/gemini-as-web-search-mcp

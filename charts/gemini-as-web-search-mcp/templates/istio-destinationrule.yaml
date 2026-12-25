@@ -1,0 +1,17 @@
+{{- if and .Values.istio.enabled .Values.istio.destinationRule.enabled }}
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+spec:
+  host: {{ include "gemini-as-web-search-mcp.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: {{ .Values.istio.destinationRule.tlsMode }}
+    {{- with .Values.istio.destinationRule.connectionPool }}
+    connectionPool:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,36 @@
+{{- if and .Values.istio.enabled .Values.istio.authorizationPolicy.enabled }}
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "gemini-as-web-search-mcp.selectorLabels" . | nindent 6 }}
+  action: ALLOW
+  rules:
+    {{- if .Values.istio.authorizationPolicy.allowHealthz }}
+    - to:
+        - operation:
+            methods: ["GET"]
+            paths: ["/healthz"]
+    {{- end }}
+    - {{- if or .Values.istio.authorizationPolicy.allowedPrincipals .Values.istio.authorizationPolicy.allowedNamespaces }}
+      from:
+        - source:
+            {{- with .Values.istio.authorizationPolicy.allowedPrincipals }}
+            principals:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with .Values.istio.authorizationPolicy.allowedNamespaces }}
+            namespaces:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      {{- end }}
+      to:
+        - operation:
+            methods: ["POST", "GET", "DELETE"]
+            paths: ["/mcp"]
+{{- end }}

@@ -1,0 +1,14 @@
+{{- if and .Values.istio.enabled .Values.istio.peerAuthentication.enabled }}
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "gemini-as-web-search-mcp.selectorLabels" . | nindent 6 }}
+  mtls:
+    mode: {{ .Values.istio.peerAuthentication.mtlsMode }}
+{{- end }}

@@ -1,0 +1,33 @@
+{{- if .Values.cilium.httpRoute.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+  {{- with .Values.cilium.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.cilium.httpRoute.parentRefs }}
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.cilium.httpRoute.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .Values.cilium.httpRoute.pathPrefix | quote }}
+      {{- if .Values.cilium.httpRoute.requestTimeout }}
+      timeouts:
+        request: {{ .Values.cilium.httpRoute.requestTimeout | quote }}
+      {{- end }}
+      backendRefs:
+        - name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- end }}

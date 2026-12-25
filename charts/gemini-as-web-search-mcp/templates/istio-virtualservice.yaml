@@ -1,0 +1,36 @@
+{{- if and .Values.istio.enabled .Values.istio.virtualService.enabled }}
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+spec:
+  hosts:
+    {{- if .Values.istio.virtualService.hosts }}
+    {{- toYaml .Values.istio.virtualService.hosts | nindent 4 }}
+    {{- else }}
+    - {{ include "gemini-as-web-search-mcp.fullname" . }}
+    {{- end }}
+  {{- with .Values.istio.virtualService.gateways }}
+  gateways:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  http:
+    - match:
+        - uri:
+            prefix: {{ .Values.istio.virtualService.pathPrefix | quote }}
+      route:
+        - destination:
+            host: {{ include "gemini-as-web-search-mcp.fullname" . }}
+            port:
+              number: {{ .Values.service.port }}
+      {{- if .Values.istio.virtualService.timeout }}
+      timeout: {{ .Values.istio.virtualService.timeout }}
+      {{- end }}
+      {{- if gt (int .Values.istio.virtualService.retries.attempts) 0 }}
+      retries:
+        attempts: {{ .Values.istio.virtualService.retries.attempts }}
+        perTryTimeout: {{ .Values.istio.virtualService.retries.perTryTimeout }}
+      {{- end }}
+{{- end }}

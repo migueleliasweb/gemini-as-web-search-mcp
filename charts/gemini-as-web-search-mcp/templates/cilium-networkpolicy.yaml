@@ -1,0 +1,104 @@
+{{- if .Values.cilium.networkPolicy.enabled }}
+{{- $allowIstio := or .Values.cilium.networkPolicy.allowIstioSidecar .Values.istio.enabled -}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "gemini-as-web-search-mcp.fullname" . }}
+  labels:
+    {{- include "gemini-as-web-search-mcp.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "gemini-as-web-search-mcp.selectorLabels" . | nindent 6 }}
+  ingress:
+    - {{- with .Values.cilium.networkPolicy.ingress.fromEndpoints }}
+      fromEndpoints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cilium.networkPolicy.ingress.fromEntities }}
+      fromEntities:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.service.targetPort | quote }}
+              protocol: TCP
+          {{- if .Values.cilium.networkPolicy.ingress.l7HttpRules }}
+          rules:
+            http:
+              - path: "/mcp"
+              - method: "GET"
+                path: "/healthz"
+          {{- end }}
+    {{- if $allowIstio }}
+    # Allow Istio Envoy sidecar health probes (15021) and Prometheus metrics (15090).
+    - fromEntities:
+        - host
+        - cluster
+      toPorts:
+        - ports:
+            - port: "15021"
+              protocol: TCP
+            - port: "15090"
+              protocol: TCP
+    {{- end }}
+  egress:
+    # Allow DNS resolution via kube-dns / CoreDNS for FQDN rules and outbound fetches.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: {{ .Values.cilium.networkPolicy.egress.dnsNamespace | quote }}
+            {{- with .Values.cilium.networkPolicy.egress.dnsLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- if $allowIstio }}
+    # Allow Envoy sidecar to communicate with istiod control plane over xDS (15012).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: {{ .Values.cilium.networkPolicy.istioNamespace | quote }}
+            app: istiod
+      toPorts:
+        - ports:
+            - port: "15012"
+              protocol: TCP
+    {{- end }}
+    {{- with .Values.cilium.networkPolicy.egress.geminiFQDNs }}
+    # Allow HTTPS egress to Gemini Developer API and Vertex AI endpoints.
+    - toFQDNs:
+        {{- toYaml . | nindent 8 }}
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    {{- end }}
+    {{- with .Values.cilium.networkPolicy.egress.extraFQDNs }}
+    - toFQDNs:
+        {{- toYaml . | nindent 8 }}
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "80"
+              protocol: TCP
+    {{- end }}
+    {{- if .Values.cilium.networkPolicy.egress.allowWorldWebFetch }}
+    # Allow public internet HTTP(S) for read_url and top-N page fetching while
+    # blocking cluster/private CIDRs at the eBPF layer.
+    - toEntities:
+        - world
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "80"
+              protocol: TCP
+    {{- end }}
+{{- end }}
