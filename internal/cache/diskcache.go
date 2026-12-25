@@ -70,7 +70,11 @@ type DiskCache struct {
 
 // NewDiskCache initializes a disk-backed cache at dir and rebuilds its slim
 // in-memory index from any non-expired files already on disk.
-func NewDiskCache(dir string, defaultTTL time.Duration, maxBytes int64) (*DiskCache, error) {
+func NewDiskCache(
+	dir string,
+	defaultTTL time.Duration,
+	maxBytes int64,
+) (*DiskCache, error) {
 	if dir == "" {
 		return nil, errors.New("cache directory is required")
 	}
@@ -292,7 +296,11 @@ func (c *DiskCache) evictLocked() {
 	}
 }
 
-func writeEnvelopeAtomic(dir, finalPath string, env diskEnvelope) (int64, error) {
+func writeEnvelopeAtomic(
+	dir string,
+	finalPath string,
+	env diskEnvelope,
+) (int64, error) {
 	tmpFile, err := os.CreateTemp(dir, ".tmp-cache-*")
 	if err != nil {
 		return 0, fmt.Errorf("create temp cache file: %w", err)

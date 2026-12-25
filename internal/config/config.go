@@ -16,17 +16,17 @@ const (
 	DefaultURLContextModel = "gemini-2.5-flash"
 	DefaultResearchModel   = "gemini-2.5-pro"
 
-	DefaultHTTPAddr         = "127.0.0.1:8080"
-	DefaultCacheTTL         = 15 * time.Minute
-	DefaultCacheMaxBytes    = 256 * 1024 * 1024 // 256 MiB
-	DefaultFetchTimeout     = 15 * time.Second
-	DefaultFetchMaxBytes    = 5 * 1024 * 1024 // 5 MiB
-	DefaultMaxCharsPerPage  = 20000
-	DefaultResearchTimeout  = 3 * time.Minute
-	DefaultTransport        = "stdio"
-	DefaultLogLevel         = "info"
-	DefaultLogFormat        = "text"
-	DefaultCacheSubdirName  = "gemini-web-search-mcp"
+	DefaultHTTPAddr        = "127.0.0.1:8080"
+	DefaultCacheTTL        = 15 * time.Minute
+	DefaultCacheMaxBytes   = 256 * 1024 * 1024 // 256 MiB
+	DefaultFetchTimeout    = 15 * time.Second
+	DefaultFetchMaxBytes   = 5 * 1024 * 1024 // 5 MiB
+	DefaultMaxCharsPerPage = 20000
+	DefaultResearchTimeout = 3 * time.Minute
+	DefaultTransport       = "stdio"
+	DefaultLogLevel        = "info"
+	DefaultLogFormat       = "text"
+	DefaultCacheSubdirName = "gemini-web-search-mcp"
 )
 
 // Config holds all runtime configuration for the MCP server.

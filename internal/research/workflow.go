@@ -24,11 +24,19 @@ import (
 type Backend interface {
 	Search(ctx context.Context, req gemini.SearchRequest) (*gemini.SearchResult, error)
 	GenerateText(ctx context.Context, req gemini.GenerateRequest) (string, error)
-	GenerateJSON(ctx context.Context, req gemini.GenerateRequest, out any) error
+	GenerateJSON(
+		ctx context.Context,
+		req gemini.GenerateRequest,
+		out any,
+	) error
 }
 
 // ProgressFunc is invoked as the workflow advances through phases.
-type ProgressFunc func(step, total float64, message string)
+type ProgressFunc func(
+	step float64,
+	total float64,
+	message string,
+)
 
 // Request specifies parameters for a deep_research run.
 type Request struct {
@@ -154,7 +162,11 @@ type gapAnalysis struct {
 
 // Run executes the structured ADK-Go workflow:
 // Start -> planner -> parallel_search_fetch -> gap_fill -> synthesizer.
-func (w *Workflow) Run(ctx context.Context, req Request, onProgress ProgressFunc) (*Result, error) {
+func (w *Workflow) Run(
+	ctx context.Context,
+	req Request,
+	onProgress ProgressFunc,
+) (*Result, error) {
 	query := strings.TrimSpace(req.Query)
 	if query == "" {
 		return nil, errors.New("query is required")
@@ -512,7 +524,11 @@ func (w *Workflow) synthesize(ctx context.Context, p synthesizeParams) (string, 
 	})
 }
 
-func normalizeQueries(queries []string, fallback string, maxCount int) []string {
+func normalizeQueries(
+	queries []string,
+	fallback string,
+	maxCount int,
+) []string {
 	seen := make(map[string]struct{})
 	var out []string
 	for _, q := range queries {

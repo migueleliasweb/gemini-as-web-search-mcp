@@ -44,7 +44,11 @@ func (m *mockBackend) GenerateText(_ context.Context, req gemini.GenerateRequest
 	return "# Research Report\n\nSynthesized findings citing [1] and [2].", nil
 }
 
-func (m *mockBackend) GenerateJSON(_ context.Context, _ gemini.GenerateRequest, out any) error {
+func (m *mockBackend) GenerateJSON(
+	_ context.Context,
+	_ gemini.GenerateRequest,
+	out any,
+) error {
 	call := m.jsonCalls.Add(1)
 	if call == 1 {
 		// Planner output
@@ -69,7 +73,11 @@ func TestADKResearchWorkflowStandardDepth(t *testing.T) {
 	res, err := wf.Run(context.Background(), Request{
 		Query: "How does MCP work in Go?",
 		Depth: "standard",
-	}, func(step, total float64, message string) {
+	}, func(
+		step float64,
+		total float64,
+		message string,
+	) {
 		progressSteps = append(progressSteps, step)
 	})
 	if err != nil {

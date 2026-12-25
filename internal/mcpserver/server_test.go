@@ -28,7 +28,11 @@ func (stubSearch) Search(_ context.Context, req gemini.SearchRequest) (*gemini.S
 	}, nil
 }
 
-func (stubSearch) ReadURLContext(_ context.Context, targetURL, model string) (*gemini.URLContextResult, error) {
+func (stubSearch) ReadURLContext(
+	_ context.Context,
+	targetURL string,
+	model string,
+) (*gemini.URLContextResult, error) {
 	return &gemini.URLContextResult{
 		URL:        targetURL,
 		Model:      "gemini-2.5-flash",
@@ -59,7 +63,11 @@ func (s stubFetcher) FetchPage(_ context.Context, req fetch.PageRequest) (*fetch
 
 type stubResearch struct{}
 
-func (stubResearch) Run(_ context.Context, req research.Request, onProgress research.ProgressFunc) (*research.Result, error) {
+func (stubResearch) Run(
+	_ context.Context,
+	req research.Request,
+	onProgress research.ProgressFunc,
+) (*research.Result, error) {
 	if onProgress != nil {
 		onProgress(1, 4, "Planning")
 		onProgress(4, 4, "Done")

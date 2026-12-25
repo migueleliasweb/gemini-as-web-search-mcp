@@ -181,7 +181,11 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 
 // ReadURLContext uses Gemini's built-in URLContext tool to fetch and extract
 // comprehensive content from a URL (useful for PDFs or pages blocked to direct HTTP).
-func (c *Client) ReadURLContext(ctx context.Context, targetURL, model string) (*URLContextResult, error) {
+func (c *Client) ReadURLContext(
+	ctx context.Context,
+	targetURL string,
+	model string,
+) (*URLContextResult, error) {
 	if _, err := fetch.ValidateURL(targetURL); err != nil {
 		return nil, err
 	}
@@ -233,7 +237,11 @@ func (c *Client) GenerateText(ctx context.Context, req GenerateRequest) (string,
 }
 
 // GenerateJSON runs a Gemini call requesting JSON output and unmarshals it into out.
-func (c *Client) GenerateJSON(ctx context.Context, req GenerateRequest, out any) error {
+func (c *Client) GenerateJSON(
+	ctx context.Context,
+	req GenerateRequest,
+	out any,
+) error {
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = c.cfg.ResearchModel
@@ -378,7 +386,11 @@ func (c *Client) resolveCitations(ctx context.Context, p resolveCitationsParams)
 	return out
 }
 
-func (c *Client) fetchTopPages(ctx context.Context, citations []Citation, maxChars int) ([]*fetch.PageResult, []PageFetchError) {
+func (c *Client) fetchTopPages(
+	ctx context.Context,
+	citations []Citation,
+	maxChars int,
+) ([]*fetch.PageResult, []PageFetchError) {
 	type outcome struct {
 		page *fetch.PageResult
 		err  *PageFetchError
@@ -419,7 +431,11 @@ func isGroundingRedirect(rawURL string) bool {
 	return strings.Contains(rawURL, "vertexaisearch.cloud.google.com/grounding-api-redirect/")
 }
 
-func matchesDomainFilters(rawURL string, allowed, excluded []string) bool {
+func matchesDomainFilters(
+	rawURL string,
+	allowed []string,
+	excluded []string,
+) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return len(allowed) == 0

@@ -25,7 +25,11 @@ const (
 // SearchService abstracts Gemini search and URL Context capabilities.
 type SearchService interface {
 	Search(ctx context.Context, req gemini.SearchRequest) (*gemini.SearchResult, error)
-	ReadURLContext(ctx context.Context, targetURL, model string) (*gemini.URLContextResult, error)
+	ReadURLContext(
+		ctx context.Context,
+		targetURL string,
+		model string,
+	) (*gemini.URLContextResult, error)
 }
 
 // FetchService abstracts direct SSRF-safe HTTP fetching.
@@ -35,7 +39,11 @@ type FetchService interface {
 
 // ResearchService abstracts the ADK-Go deep research workflow.
 type ResearchService interface {
-	Run(ctx context.Context, req research.Request, onProgress research.ProgressFunc) (*research.Result, error)
+	Run(
+		ctx context.Context,
+		req research.Request,
+		onProgress research.ProgressFunc,
+	) (*research.Result, error)
 }
 
 // Dependencies bundles the services wired into the MCP server.
@@ -93,7 +101,11 @@ func New(deps Dependencies) *mcp.Server {
 		Name: "web_search",
 		Description: "Search the web using Gemini with Google Search grounding. Returns a citation-grounded summary with resolved canonical URLs, " +
 			"and can optionally fetch the full readable Markdown content of the top N cited pages in the same call.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args WebSearchArgs) (*mcp.CallToolResult, *gemini.SearchResult, error) {
+	}, func(
+		ctx context.Context,
+		req *mcp.CallToolRequest,
+		args WebSearchArgs,
+	) (*mcp.CallToolResult, *gemini.SearchResult, error) {
 		if strings.TrimSpace(args.Query) == "" {
 			return nil, nil, errors.New("query is required")
 		}
@@ -134,7 +146,11 @@ func New(deps Dependencies) *mcp.Server {
 		Description: "Fetch and extract the full readable Markdown content of a specific web page. " +
 			"Uses direct SSRF-safe HTTP + readability extraction by default, supports offset pagination for long pages, " +
 			"and can fall back to or explicitly use Gemini's URL Context tool (e.g., for PDFs or restricted pages).",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args ReadURLArgs) (*mcp.CallToolResult, *fetch.PageResult, error) {
+	}, func(
+		ctx context.Context,
+		req *mcp.CallToolRequest,
+		args ReadURLArgs,
+	) (*mcp.CallToolResult, *fetch.PageResult, error) {
 		if strings.TrimSpace(args.URL) == "" {
 			return nil, nil, errors.New("url is required")
 		}
@@ -204,7 +220,11 @@ func New(deps Dependencies) *mcp.Server {
 		Name: "deep_research",
 		Description: "Run a structured multi-step web research workflow powered by ADK-Go (Planner -> Parallel Search/Fetch -> Gap-Fill -> Synthesizer). " +
 			"Emits MCP progress notifications and returns a comprehensive citation-grounded report.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args DeepResearchArgs) (*mcp.CallToolResult, *research.Result, error) {
+	}, func(
+		ctx context.Context,
+		req *mcp.CallToolRequest,
+		args DeepResearchArgs,
+	) (*mcp.CallToolResult, *research.Result, error) {
 		if strings.TrimSpace(args.Query) == "" {
 			return nil, nil, errors.New("query is required")
 		}
@@ -214,7 +234,11 @@ func New(deps Dependencies) *mcp.Server {
 			token = req.Params.GetProgressToken()
 		}
 
-		onProgress := func(step, total float64, message string) {
+		onProgress := func(
+			step float64,
+			total float64,
+			message string,
+		) {
 			if token == nil || req == nil || req.Session == nil {
 				return
 			}

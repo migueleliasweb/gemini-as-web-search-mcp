@@ -73,7 +73,11 @@ type Fetcher struct {
 }
 
 // New creates a new SSRF-safe Fetcher.
-func New(cfg Config, store cache.Store, logger *slog.Logger) *Fetcher {
+func New(
+	cfg Config,
+	store cache.Store,
+	logger *slog.Logger,
+) *Fetcher {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 15 * time.Second
 	}
@@ -337,7 +341,11 @@ func extractHTMLToMarkdown(body []byte, pageURL *url.URL) (string, string, error
 }
 
 // SliceText paginates text by rune count so UTF-8 characters are never split.
-func SliceText(text string, offset, maxChars int) (slice string, totalChars int, truncated bool, nextOffset int) {
+func SliceText(
+	text string,
+	offset int,
+	maxChars int,
+) (slice string, totalChars int, truncated bool, nextOffset int) {
 	runes := []rune(text)
 	totalChars = len(runes)
 	if offset < 0 {
