@@ -51,113 +51,16 @@ All options can be set via environment variables or CLI flags (flags take preced
 
 ## Deploying to Kubernetes
 
-To run the MCP server as an internal service in Kubernetes, start it in Streamable HTTP mode bound to `0.0.0.0:8080`, inject credentials via a `Secret`, and mount an `emptyDir` volume for the disk cache.
+An example `Deployment` and `Service` manifest (Streamable HTTP mode, non-root container, `/healthz` probes, and `emptyDir` cache volume) is available in [docs/kubernetes.yaml](docs/kubernetes.yaml).
 
-### 1. Create the Secret
+Create the secret and apply the manifest:
 
 ```bash
 kubectl create secret generic gemini-web-search-mcp-secrets \
   --from-literal=GEMINI_API_KEY="your-gemini-api-key" \
   --from-literal=MCP_AUTH_TOKEN="your-bearer-token"
-```
 
-### 2. Apply Deployment and Service
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: gemini-web-search-mcp
-  labels:
-    app: gemini-web-search-mcp
-spec:
-  replicas: 2
-  selector:
-    matchLabels:
-      app: gemini-web-search-mcp
-  template:
-    metadata:
-      labels:
-        app: gemini-web-search-mcp
-    spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        fsGroup: 65532
-      containers:
-        - name: mcp-server
-          image: ghcr.io/your-org/gemini-as-web-search-mcp:latest
-          args:
-            - "--transport=http"
-            - "--addr=0.0.0.0:8080"
-          ports:
-            - name: http
-              containerPort: 8080
-              protocol: TCP
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 2
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 5
-            periodSeconds: 20
-          env:
-            - name: GEMINI_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: gemini-web-search-mcp-secrets
-                  key: GEMINI_API_KEY
-            - name: MCP_AUTH_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: gemini-web-search-mcp-secrets
-                  key: MCP_AUTH_TOKEN
-            - name: CACHE_DIR
-              value: "/var/cache/gemini-web-search-mcp"
-            - name: LOG_FORMAT
-              value: "json"
-          volumeMounts:
-            - name: cache
-              mountPath: /var/cache/gemini-web-search-mcp
-          resources:
-            requests:
-              cpu: "100m"
-              memory: "128Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-      volumes:
-        - name: cache
-          emptyDir:
-            sizeLimit: 512Mi
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: gemini-web-search-mcp
-  labels:
-    app: gemini-web-search-mcp
-spec:
-  type: ClusterIP
-  selector:
-    app: gemini-web-search-mcp
-  ports:
-    - name: http
-      port: 80
-      targetPort: http
-      protocol: TCP
+kubectl apply -f docs/kubernetes.yaml
 ```
 
 MCP clients inside the cluster can connect to `http://gemini-web-search-mcp.<namespace>.svc.cluster.local/mcp` with `Authorization: Bearer <MCP_AUTH_TOKEN>`. For Vertex AI instead of `GEMINI_API_KEY`, configure Workload Identity on the Pod's `ServiceAccount` and set `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`, and `GOOGLE_CLOUD_LOCATION`.
