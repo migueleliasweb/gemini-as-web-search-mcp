@@ -19,25 +19,44 @@ import (
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/mcpserver"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	cmd := newRootCmd()
+	if err := cmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
-	cfg, err := config.Parse(args)
-	if err != nil {
-		return err
+func newRootCmd() *cobra.Command {
+	v := viper.New()
+
+	cmd := &cobra.Command{
+		Use:           "gemini-web-search-mcp",
+		Short:         "MCP server exposing web search, URL reading, and deep research via Gemini",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load(v, cmd.Flags())
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), cfg)
+		},
 	}
 
-	logger := newLogger(cfg.LogLevel, cfg.LogFormat)
+	config.BindFlags(cmd.Flags())
+	return cmd
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+func run(ctx context.Context, cfg *config.Config) error {
+	logger := newLogger(cfg.LogLevel, cfg.LogFormat)
 
 	var store cache.Store = cache.NopCache{}
 	if cfg.CacheEnabled {

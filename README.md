@@ -13,6 +13,16 @@ A Go Model Context Protocol (MCP) server that exposes web search, full-page cont
 - **Transports & Auth**: Runs over `stdio` by default for local clients, or Streamable HTTP (`--transport http`) with optional Bearer token authentication (`MCP_AUTH_TOKEN`).
 - **Security & Caching**: Built-in SSRF protection (blocks non-HTTP(S) schemes and private/loopback/metadata IP ranges at dial time), response size/timeout limits, and a gzipped disk-backed cache with a slim in-memory pointer index (TTL + LRU disk size eviction).
 
+## Dependencies
+
+This project intentionally relies on minimal external dependencies, keeping the binary small and easy to audit. Its main direct dependencies are:
+
+- [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) — Google GenAI Go SDK for Gemini search grounding and URL Context
+- [`google.golang.org/adk/v2`](https://pkg.go.dev/google.golang.org/adk/v2) — Agent Development Kit (ADK-Go) for the multi-step `deep_research` workflow
+- [`github.com/modelcontextprotocol/go-sdk`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk) — Official Go MCP SDK (`stdio` and Streamable HTTP transports)
+- [`codeberg.org/readeck/go-readability/v2`](https://codeberg.org/readeck/go-readability) & [`github.com/JohannesKaufmann/html-to-markdown/v2`](https://github.com/JohannesKaufmann/html-to-markdown) — Readable article extraction and HTML-to-Markdown conversion for `read_url`
+- [`github.com/spf13/cobra`](https://github.com/spf13/cobra) & [`github.com/spf13/viper`](https://github.com/spf13/viper) — CLI flag and environment variable management
+
 ## Quick Start
 
 ### Using `go install`

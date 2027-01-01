@@ -2,19 +2,22 @@ package config
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/spf13/pflag"
+	"github.com/spf13/viper"
 )
 
 const (
 	DefaultSearchModel     = "gemini-4-hydrogen"
 	DefaultURLContextModel = "gemini-4-hydrogen"
 	DefaultResearchModel   = "gemini-4-neon"
+	DefaultVertexLocation  = "us-central1"
+	DefaultUserAgent       = "gemini-as-web-search-mcp/1.0"
 
 	DefaultHTTPAddr        = "127.0.0.1:8080"
 	DefaultCacheTTL        = 15 * time.Minute
@@ -79,59 +82,96 @@ func DefaultCacheDir() string {
 	return filepath.Join(os.TempDir(), DefaultCacheSubdirName)
 }
 
-// Parse parses configuration from environment variables and CLI flags.
-// CLI flags take precedence over environment variables.
-func Parse(args []string) (*Config, error) {
-	fs := flag.NewFlagSet("gemini-web-search-mcp", flag.ContinueOnError)
+// BindFlags registers all CLI flags on the given FlagSet.
+func BindFlags(flags *pflag.FlagSet) {
+	flags.String("transport", DefaultTransport, "MCP transport: stdio or http")
+	flags.String("addr", DefaultHTTPAddr, "Listen address for Streamable HTTP transport")
+	flags.String("auth-token", "", "Optional Bearer token for Streamable HTTP transport")
+	flags.Bool("vertex-ai", false, "Use Vertex AI backend instead of Gemini Developer API")
+	flags.String("vertex-project", "", "GCP project ID for Vertex AI")
+	flags.String("vertex-location", DefaultVertexLocation, "GCP location for Vertex AI")
+	flags.String("search-model", DefaultSearchModel, "Default Gemini model for web_search")
+	flags.String("url-context-model", DefaultURLContextModel, "Default Gemini model for read_url URL Context mode")
+	flags.String("research-model", DefaultResearchModel, "Default Gemini model for deep_research")
+	flags.Bool("cache", true, "Enable disk-backed cache")
+	flags.String("cache-dir", DefaultCacheDir(), "Directory for disk-backed cache")
+	flags.Duration("cache-ttl", DefaultCacheTTL, "Default TTL for cached entries")
+	flags.Int64("cache-max-bytes", DefaultCacheMaxBytes, "Maximum disk cache size in bytes")
+	flags.Duration("fetch-timeout", DefaultFetchTimeout, "HTTP fetch timeout per URL")
+	flags.Int64("fetch-max-bytes", DefaultFetchMaxBytes, "Maximum HTTP response body size in bytes")
+	flags.Int("max-chars", DefaultMaxCharsPerPage, "Default maximum characters returned per fetched page")
+	flags.Bool("allow-private-ips", false, "Allow fetching private/loopback IPs (for local development only)")
+	flags.Duration("research-timeout", DefaultResearchTimeout, "Maximum wall-clock timeout for deep_research")
+	flags.String("log-level", DefaultLogLevel, "Log level: debug, info, warn, error")
+	flags.String("log-format", DefaultLogFormat, "Log format: text or json")
+}
 
-	cfg := &Config{
-		APIKey:          envOr("GEMINI_API_KEY", os.Getenv("GOOGLE_API_KEY")),
-		UseVertexAI:     envBool("GOOGLE_GENAI_USE_VERTEXAI", false),
-		VertexProject:   os.Getenv("GOOGLE_CLOUD_PROJECT"),
-		VertexLocation:  envOr("GOOGLE_CLOUD_LOCATION", "us-central1"),
-		SearchModel:     envOr("GEMINI_SEARCH_MODEL", DefaultSearchModel),
-		URLContextModel: envOr("GEMINI_URL_CONTEXT_MODEL", DefaultURLContextModel),
-		ResearchModel:   envOr("GEMINI_RESEARCH_MODEL", DefaultResearchModel),
-		Transport:       envOr("MCP_TRANSPORT", DefaultTransport),
-		Addr:            envOr("MCP_ADDR", DefaultHTTPAddr),
-		AuthToken:       os.Getenv("MCP_AUTH_TOKEN"),
-		CacheEnabled:    envBool("CACHE_ENABLED", true),
-		CacheDir:        envOr("CACHE_DIR", DefaultCacheDir()),
-		CacheTTL:        envDuration("CACHE_TTL", DefaultCacheTTL),
-		CacheMaxBytes:   envInt64("CACHE_MAX_BYTES", DefaultCacheMaxBytes),
-		FetchTimeout:    envDuration("FETCH_TIMEOUT", DefaultFetchTimeout),
-		FetchMaxBytes:   envInt64("FETCH_MAX_BYTES", DefaultFetchMaxBytes),
-		MaxCharsPerPage: envInt("MAX_CHARS_PER_PAGE", DefaultMaxCharsPerPage),
-		AllowPrivateIPs: envBool("ALLOW_PRIVATE_IPS", false),
-		UserAgent:       envOr("FETCH_USER_AGENT", "gemini-as-web-search-mcp/1.0"),
-		ResearchTimeout: envDuration("RESEARCH_TIMEOUT", DefaultResearchTimeout),
-		LogLevel:        envOr("LOG_LEVEL", DefaultLogLevel),
-		LogFormat:       envOr("LOG_FORMAT", DefaultLogFormat),
+// envBindings maps Viper config keys to their corresponding environment variable names.
+// When multiple env vars are listed, the first non-empty one wins.
+var envBindings = map[string][]string{
+	"api-key":           {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+	"vertex-ai":         {"GOOGLE_GENAI_USE_VERTEXAI"},
+	"vertex-project":    {"GOOGLE_CLOUD_PROJECT"},
+	"vertex-location":   {"GOOGLE_CLOUD_LOCATION"},
+	"search-model":      {"GEMINI_SEARCH_MODEL"},
+	"url-context-model": {"GEMINI_URL_CONTEXT_MODEL"},
+	"research-model":    {"GEMINI_RESEARCH_MODEL"},
+	"transport":         {"MCP_TRANSPORT"},
+	"addr":              {"MCP_ADDR"},
+	"auth-token":        {"MCP_AUTH_TOKEN"},
+	"cache":             {"CACHE_ENABLED"},
+	"cache-dir":         {"CACHE_DIR"},
+	"cache-ttl":         {"CACHE_TTL"},
+	"cache-max-bytes":   {"CACHE_MAX_BYTES"},
+	"fetch-timeout":     {"FETCH_TIMEOUT"},
+	"fetch-max-bytes":   {"FETCH_MAX_BYTES"},
+	"max-chars":         {"MAX_CHARS_PER_PAGE"},
+	"allow-private-ips": {"ALLOW_PRIVATE_IPS"},
+	"fetch-user-agent":  {"FETCH_USER_AGENT"},
+	"research-timeout":  {"RESEARCH_TIMEOUT"},
+	"log-level":         {"LOG_LEVEL"},
+	"log-format":        {"LOG_FORMAT"},
+}
+
+// Load binds CLI flags and environment variables into Viper, builds a Config,
+// and validates it. CLI flags take precedence over environment variables.
+func Load(v *viper.Viper, flags *pflag.FlagSet) (*Config, error) {
+	v.SetDefault("fetch-user-agent", DefaultUserAgent)
+
+	if err := v.BindPFlags(flags); err != nil {
+		return nil, fmt.Errorf("bind flags: %w", err)
 	}
 
-	fs.StringVar(&cfg.Transport, "transport", cfg.Transport, "MCP transport: stdio or http")
-	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "Listen address for Streamable HTTP transport")
-	fs.StringVar(&cfg.AuthToken, "auth-token", cfg.AuthToken, "Optional Bearer token for Streamable HTTP transport")
-	fs.BoolVar(&cfg.UseVertexAI, "vertex-ai", cfg.UseVertexAI, "Use Vertex AI backend instead of Gemini Developer API")
-	fs.StringVar(&cfg.VertexProject, "vertex-project", cfg.VertexProject, "GCP project ID for Vertex AI")
-	fs.StringVar(&cfg.VertexLocation, "vertex-location", cfg.VertexLocation, "GCP location for Vertex AI")
-	fs.StringVar(&cfg.SearchModel, "search-model", cfg.SearchModel, "Default Gemini model for web_search")
-	fs.StringVar(&cfg.URLContextModel, "url-context-model", cfg.URLContextModel, "Default Gemini model for read_url URL Context mode")
-	fs.StringVar(&cfg.ResearchModel, "research-model", cfg.ResearchModel, "Default Gemini model for deep_research")
-	fs.BoolVar(&cfg.CacheEnabled, "cache", cfg.CacheEnabled, "Enable disk-backed cache")
-	fs.StringVar(&cfg.CacheDir, "cache-dir", cfg.CacheDir, "Directory for disk-backed cache")
-	fs.DurationVar(&cfg.CacheTTL, "cache-ttl", cfg.CacheTTL, "Default TTL for cached entries")
-	fs.Int64Var(&cfg.CacheMaxBytes, "cache-max-bytes", cfg.CacheMaxBytes, "Maximum disk cache size in bytes")
-	fs.DurationVar(&cfg.FetchTimeout, "fetch-timeout", cfg.FetchTimeout, "HTTP fetch timeout per URL")
-	fs.Int64Var(&cfg.FetchMaxBytes, "fetch-max-bytes", cfg.FetchMaxBytes, "Maximum HTTP response body size in bytes")
-	fs.IntVar(&cfg.MaxCharsPerPage, "max-chars", cfg.MaxCharsPerPage, "Default maximum characters returned per fetched page")
-	fs.BoolVar(&cfg.AllowPrivateIPs, "allow-private-ips", cfg.AllowPrivateIPs, "Allow fetching private/loopback IPs (for local development only)")
-	fs.DurationVar(&cfg.ResearchTimeout, "research-timeout", cfg.ResearchTimeout, "Maximum wall-clock timeout for deep_research")
-	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level: debug, info, warn, error")
-	fs.StringVar(&cfg.LogFormat, "log-format", cfg.LogFormat, "Log format: text or json")
+	for key, envVars := range envBindings {
+		args := append([]string{key}, envVars...)
+		if err := v.BindEnv(args...); err != nil {
+			return nil, fmt.Errorf("bind env %s: %w", key, err)
+		}
+	}
 
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	cfg := &Config{
+		APIKey:          strings.TrimSpace(v.GetString("api-key")),
+		UseVertexAI:     v.GetBool("vertex-ai"),
+		VertexProject:   strings.TrimSpace(v.GetString("vertex-project")),
+		VertexLocation:  strings.TrimSpace(v.GetString("vertex-location")),
+		SearchModel:     strings.TrimSpace(v.GetString("search-model")),
+		URLContextModel: strings.TrimSpace(v.GetString("url-context-model")),
+		ResearchModel:   strings.TrimSpace(v.GetString("research-model")),
+		Transport:       strings.TrimSpace(v.GetString("transport")),
+		Addr:            strings.TrimSpace(v.GetString("addr")),
+		AuthToken:       strings.TrimSpace(v.GetString("auth-token")),
+		CacheEnabled:    v.GetBool("cache"),
+		CacheDir:        strings.TrimSpace(v.GetString("cache-dir")),
+		CacheTTL:        v.GetDuration("cache-ttl"),
+		CacheMaxBytes:   v.GetInt64("cache-max-bytes"),
+		FetchTimeout:    v.GetDuration("fetch-timeout"),
+		FetchMaxBytes:   v.GetInt64("fetch-max-bytes"),
+		MaxCharsPerPage: v.GetInt("max-chars"),
+		AllowPrivateIPs: v.GetBool("allow-private-ips"),
+		UserAgent:       strings.TrimSpace(v.GetString("fetch-user-agent")),
+		ResearchTimeout: v.GetDuration("research-timeout"),
+		LogLevel:        strings.TrimSpace(v.GetString("log-level")),
+		LogFormat:       strings.TrimSpace(v.GetString("log-format")),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -170,59 +210,4 @@ func (c *Config) Validate() error {
 		return errors.New("cache max bytes must be positive when cache is enabled")
 	}
 	return nil
-}
-
-func envOr(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func envBool(key string, fallback bool) bool {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return fallback
-	}
-	return b
-}
-
-func envInt(key string, fallback int) int {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return fallback
-	}
-	return n
-}
-
-func envInt64(key string, fallback int64) int64 {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return fallback
-	}
-	return n
-}
-
-func envDuration(key string, fallback time.Duration) time.Duration {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return fallback
-	}
-	return d
 }
