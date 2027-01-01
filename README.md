@@ -15,17 +15,30 @@ A Go Model Context Protocol (MCP) server that exposes web search, full-page cont
 
 ## Quick Start
 
+### Using `go install`
+
+```bash
+go install github.com/migueleliasweb/gemini-as-web-search-mcp/cmd/gemini-web-search-mcp@latest
+GEMINI_API_KEY="your-gemini-api-key" gemini-web-search-mcp
+```
+
+Ensure `$(go env GOPATH)/bin` (or `$GOBIN`) is in your `PATH`.
+
+### Using `make`
+
 ```bash
 make build
 GEMINI_API_KEY="your-gemini-api-key" ./bin/gemini-web-search-mcp
 ```
 
-To run in Streamable HTTP mode locally:
+### Streamable HTTP Mode
+
+To run in Streamable HTTP mode locally (replace `gemini-web-search-mcp` with `./bin/gemini-web-search-mcp` if built with `make`):
 
 ```bash
 GEMINI_API_KEY="your-gemini-api-key" \
 MCP_AUTH_TOKEN="your-bearer-token" \
-./bin/gemini-web-search-mcp --transport=http --addr=127.0.0.1:8080
+gemini-web-search-mcp --transport=http --addr=127.0.0.1:8080
 ```
 
 ### Key Configuration
