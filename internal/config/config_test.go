@@ -54,6 +54,9 @@ func TestLoad_DefaultsAndAPIKey(t *testing.T) {
 	if !cfg.CacheEnabled {
 		t.Errorf("CacheEnabled = false, want true")
 	}
+	if cfg.MetricsEnabled {
+		t.Errorf("MetricsEnabled = true, want false")
+	}
 	if cfg.UserAgent != config.DefaultUserAgent {
 		t.Errorf("UserAgent = %q, want %q", cfg.UserAgent, config.DefaultUserAgent)
 	}
@@ -84,6 +87,7 @@ func TestLoad_EnvAndFlagPrecedence(t *testing.T) {
 	cfg, err := loadConfig(t, []string{
 		"--addr=127.0.0.1:7070",
 		"--log-level=debug",
+		"--metrics",
 	})
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
@@ -109,6 +113,9 @@ func TestLoad_EnvAndFlagPrecedence(t *testing.T) {
 	}
 	if cfg.LogLevel != "debug" {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "debug")
+	}
+	if !cfg.MetricsEnabled {
+		t.Errorf("MetricsEnabled = false, want true")
 	}
 }
 

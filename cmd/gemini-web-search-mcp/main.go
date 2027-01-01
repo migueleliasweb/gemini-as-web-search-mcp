@@ -17,6 +17,7 @@ import (
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/fetch"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/gemini"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/mcpserver"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/metrics"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
@@ -101,11 +102,17 @@ func run(ctx context.Context, cfg *config.Config) error {
 		Logger:       logger,
 	})
 
+	var reg *metrics.Registry
+	if cfg.MetricsEnabled {
+		reg = metrics.NewRegistry()
+	}
+
 	server := mcpserver.New(mcpserver.Dependencies{
 		Config:   cfg,
 		Search:   geminiClient,
 		Fetcher:  fetcher,
 		Research: researchWorkflow,
+		Metrics:  reg,
 		Logger:   logger,
 	})
 
@@ -123,9 +130,10 @@ func run(ctx context.Context, cfg *config.Config) error {
 
 	case "http":
 		return runHTTP(ctx, httpServerOptions{
-			cfg:    cfg,
-			server: server,
-			logger: logger,
+			cfg:     cfg,
+			server:  server,
+			metrics: reg,
+			logger:  logger,
 		})
 
 	default:
@@ -134,9 +142,10 @@ func run(ctx context.Context, cfg *config.Config) error {
 }
 
 type httpServerOptions struct {
-	cfg    *config.Config
-	server *mcp.Server
-	logger *slog.Logger
+	cfg     *config.Config
+	server  *mcp.Server
+	metrics *metrics.Registry
+	logger  *slog.Logger
 }
 
 func runHTTP(ctx context.Context, opts httpServerOptions) error {
@@ -146,6 +155,9 @@ func runHTTP(ctx context.Context, opts httpServerOptions) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpserver.BearerAuthMiddleware(opts.cfg.AuthToken, mcpHandler))
+	if opts.metrics != nil {
+		mux.Handle("/metrics", opts.metrics.Handler())
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
@@ -162,6 +174,7 @@ func runHTTP(ctx context.Context, opts httpServerOptions) error {
 		opts.logger.Info("starting MCP server over Streamable HTTP",
 			"addr", opts.cfg.Addr,
 			"auth_enabled", opts.cfg.AuthToken != "",
+			"metrics_enabled", opts.cfg.MetricsEnabled,
 			"search_model", opts.cfg.SearchModel,
 			"search_thinking_level", thinkingLevelDisplay(opts.cfg.SearchThinkingLevel),
 			"url_context_model", opts.cfg.URLContextModel,

@@ -92,6 +92,8 @@ config:
   logging:
     level: "info"
     format: "json"
+  metrics:
+    enabled: false
   extraEnv: []
 
 # Optional / pluggable storage for the disk-backed cache.

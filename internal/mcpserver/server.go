@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/config"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/fetch"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/gemini"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/metrics"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -52,6 +54,7 @@ type Dependencies struct {
 	Search   SearchService
 	Fetcher  FetchService
 	Research ResearchService
+	Metrics  *metrics.Registry
 	Logger   *slog.Logger
 }
 
@@ -106,8 +109,21 @@ func New(deps Dependencies) *mcp.Server {
 		req *mcp.CallToolRequest,
 		args WebSearchArgs,
 	) (*mcp.CallToolResult, *gemini.SearchResult, error) {
+		start := time.Now()
+		model := resolvedModel(args.Model, deps.Config, func(c *config.Config) string { return c.SearchModel })
+		thinking := resolvedThinkingLevel(deps.Config, func(c *config.Config) string { return c.SearchThinkingLevel })
+
 		if strings.TrimSpace(args.Query) == "" {
-			return nil, nil, errors.New("query is required")
+			err := errors.New("query is required")
+			observeToolCall(logger, deps.Metrics, toolCallObservation{
+				tool:          "web_search",
+				query:         args.Query,
+				model:         model,
+				thinkingLevel: thinking,
+				duration:      time.Since(start),
+				err:           err,
+			})
+			return nil, nil, err
 		}
 		fetchTopN := args.FetchTopN
 		if fetchTopN < 0 {
@@ -131,10 +147,29 @@ func New(deps Dependencies) *mcp.Server {
 			Model:          args.Model,
 		})
 		if err != nil {
+			observeToolCall(logger, deps.Metrics, toolCallObservation{
+				tool:          "web_search",
+				query:         args.Query,
+				model:         model,
+				thinkingLevel: thinking,
+				duration:      time.Since(start),
+				err:           err,
+			})
 			return nil, nil, err
 		}
 
+		if res.Model != "" {
+			model = res.Model
+		}
 		md := formatSearchMarkdown(res)
+		observeToolCall(logger, deps.Metrics, toolCallObservation{
+			tool:          "web_search",
+			query:         args.Query,
+			model:         model,
+			thinkingLevel: thinking,
+			resultBytes:   len(md),
+			duration:      time.Since(start),
+		})
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: md}},
 		}, res, nil
@@ -151,8 +186,21 @@ func New(deps Dependencies) *mcp.Server {
 		req *mcp.CallToolRequest,
 		args ReadURLArgs,
 	) (*mcp.CallToolResult, *fetch.PageResult, error) {
+		start := time.Now()
+		urlCtxModel := resolvedModel(args.Model, deps.Config, func(c *config.Config) string { return c.URLContextModel })
+		urlCtxThinking := resolvedThinkingLevel(deps.Config, func(c *config.Config) string { return c.URLContextThinkingLevel })
+
 		if strings.TrimSpace(args.URL) == "" {
-			return nil, nil, errors.New("url is required")
+			err := errors.New("url is required")
+			observeToolCall(logger, deps.Metrics, toolCallObservation{
+				tool:          "read_url",
+				query:         args.URL,
+				model:         "none",
+				thinkingLevel: "none",
+				duration:      time.Since(start),
+				err:           err,
+			})
+			return nil, nil, err
 		}
 		maxChars := args.MaxChars
 		if maxChars <= 0 && deps.Config != nil {
@@ -202,14 +250,38 @@ func New(deps Dependencies) *mcp.Server {
 				}
 			}
 		default:
-			return nil, nil, fmt.Errorf("invalid mode %q: must be auto, http, or gemini_url_context", mode)
+			err = fmt.Errorf("invalid mode %q: must be auto, http, or gemini_url_context", mode)
+		}
+
+		model := "none"
+		thinking := "none"
+		if mode == "gemini_url_context" || (page != nil && page.Source == "gemini_url_context") {
+			model = urlCtxModel
+			thinking = urlCtxThinking
 		}
 
 		if err != nil {
+			observeToolCall(logger, deps.Metrics, toolCallObservation{
+				tool:          "read_url",
+				query:         args.URL,
+				model:         model,
+				thinkingLevel: thinking,
+				duration:      time.Since(start),
+				err:           err,
+			})
 			return nil, nil, err
 		}
 
 		md := formatPageMarkdown(page)
+		observeToolCall(logger, deps.Metrics, toolCallObservation{
+			tool:          "read_url",
+			query:         args.URL,
+			model:         model,
+			thinkingLevel: thinking,
+			cached:        page.Cached,
+			resultBytes:   len(md),
+			duration:      time.Since(start),
+		})
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: md}},
 		}, page, nil
@@ -225,8 +297,20 @@ func New(deps Dependencies) *mcp.Server {
 		req *mcp.CallToolRequest,
 		args DeepResearchArgs,
 	) (*mcp.CallToolResult, *research.Result, error) {
+		start := time.Now()
+		model := resolvedModel(args.Model, deps.Config, func(c *config.Config) string { return c.ResearchModel })
+
 		if strings.TrimSpace(args.Query) == "" {
-			return nil, nil, errors.New("query is required")
+			err := errors.New("query is required")
+			observeToolCall(logger, deps.Metrics, toolCallObservation{
+				tool:          "deep_research",
+				query:         args.Query,
+				model:         model,
+				thinkingLevel: "default",
+				duration:      time.Since(start),
+				err:           err,
+			})
+			return nil, nil, err
 		}
 
 		var token any
@@ -260,10 +344,29 @@ func New(deps Dependencies) *mcp.Server {
 			Model:          args.Model,
 		}, onProgress)
 		if err != nil {
+			observeToolCall(logger, deps.Metrics, toolCallObservation{
+				tool:          "deep_research",
+				query:         args.Query,
+				model:         model,
+				thinkingLevel: "default",
+				duration:      time.Since(start),
+				err:           err,
+			})
 			return nil, nil, err
 		}
 
+		if res.Model != "" {
+			model = res.Model
+		}
 		md := formatResearchMarkdown(res)
+		observeToolCall(logger, deps.Metrics, toolCallObservation{
+			tool:          "deep_research",
+			query:         args.Query,
+			model:         model,
+			thinkingLevel: "default",
+			resultBytes:   len(md),
+			duration:      time.Since(start),
+		})
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: md}},
 		}, res, nil
@@ -393,4 +496,83 @@ func formatResearchMarkdown(res *research.Result) string {
 	sb.WriteString(fmt.Sprintf("\n---\nDepth: %s | Sub-queries: %d | Pages read: %d | Gap-fill rounds: %d | Model: %s\n",
 		res.Depth, len(res.SubQueries), res.PagesRead, res.GapRounds, res.Model))
 	return strings.TrimSpace(sb.String())
+}
+
+type toolCallObservation struct {
+	tool          string
+	query         string
+	model         string
+	thinkingLevel string
+	cached        bool
+	resultBytes   int
+	duration      time.Duration
+	err           error
+}
+
+func observeToolCall(
+	logger *slog.Logger,
+	reg *metrics.Registry,
+	obs toolCallObservation,
+) {
+	status := "ok"
+	if obs.err != nil {
+		status = "error"
+	}
+
+	if reg != nil {
+		reg.RecordToolCall(metrics.ToolCallRecord{
+			Tool:          obs.tool,
+			Status:        status,
+			Model:         obs.model,
+			ThinkingLevel: obs.thinkingLevel,
+			Cached:        obs.cached,
+			Duration:      obs.duration,
+			ResultBytes:   obs.resultBytes,
+		})
+	}
+
+	attrs := []any{
+		"query_type", obs.tool,
+		"query", obs.query,
+		"model", obs.model,
+		"thinking_level", obs.thinkingLevel,
+		"cached", obs.cached,
+		"result_bytes", obs.resultBytes,
+		"elapsed_ms", obs.duration.Milliseconds(),
+		"elapsed", obs.duration.String(),
+	}
+	if obs.err != nil {
+		attrs = append(attrs, "error", obs.err.Error())
+		logger.Warn("mcp tool call failed", attrs...)
+		return
+	}
+	logger.Info("mcp tool call completed", attrs...)
+}
+
+func resolvedModel(
+	override string,
+	cfg *config.Config,
+	fromConfig func(*config.Config) string,
+) string {
+	if m := strings.TrimSpace(override); m != "" {
+		return m
+	}
+	if cfg != nil {
+		if m := strings.TrimSpace(fromConfig(cfg)); m != "" {
+			return m
+		}
+	}
+	return "default"
+}
+
+func resolvedThinkingLevel(
+	cfg *config.Config,
+	fromConfig func(*config.Config) string,
+) string {
+	if cfg != nil {
+		if lvl := strings.TrimSpace(fromConfig(cfg)); lvl != "" {
+			return lvl
+		}
+	}
+	return "default"
 }

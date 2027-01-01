@@ -12,6 +12,7 @@ A Go Model Context Protocol (MCP) server that exposes web search, full-page cont
 - **Flexible Backends & Models**: Supports both the Gemini Developer API (`GEMINI_API_KEY`) and Vertex AI (ADC), with per-capability default models and optional per-call overrides.
 - **Transports & Auth**: Runs over `stdio` by default for local clients, or Streamable HTTP (`--transport http`) with optional Bearer token authentication (`MCP_AUTH_TOKEN`).
 - **Security & Caching**: Built-in SSRF protection (blocks non-HTTP(S) schemes and private/loopback/metadata IP ranges at dial time), response size/timeout limits, and a gzipped disk-backed cache with a slim in-memory pointer index (TTL + LRU disk size eviction).
+- **Observability**: Structured per-call logs to `stderr` (tool type, query/URL, model, thinking level, result size, and elapsed time) and Prometheus metrics (`mcp_tool_calls_total`, `mcp_tool_duration_seconds`, `mcp_tool_result_bytes` labeled by tool, model, thinking level, status, and cache hit) exposed at `/metrics` in HTTP mode.
 
 ## Dependencies
 
@@ -22,6 +23,7 @@ This project intentionally relies on minimal external dependencies, keeping the 
 - [`github.com/modelcontextprotocol/go-sdk`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk) — Official Go MCP SDK (`stdio` and Streamable HTTP transports)
 - [`codeberg.org/readeck/go-readability/v2`](https://codeberg.org/readeck/go-readability) & [`github.com/JohannesKaufmann/html-to-markdown/v2`](https://github.com/JohannesKaufmann/html-to-markdown) — Readable article extraction and HTML-to-Markdown conversion for `read_url`
 - [`github.com/spf13/cobra`](https://github.com/spf13/cobra) & [`github.com/spf13/viper`](https://github.com/spf13/viper) — CLI flag and environment variable management
+- [`github.com/prometheus/client_golang`](https://github.com/prometheus/client_golang) — Prometheus metrics exposition (`/metrics`)
 
 ## Quick Start
 
@@ -79,6 +81,19 @@ All options can be set via environment variables or CLI flags (flags take preced
 | `CACHE_TTL` | `--cache-ttl` | `15m` | Cache entry TTL |
 | `CACHE_MAX_BYTES` | `--cache-max-bytes` | `268435456` | Maximum disk cache size in bytes (256 MiB) |
 | `LOG_LEVEL` / `LOG_FORMAT` | `--log-level` / `--log-format` | `info` / `text` | Structured logging to `stderr` (`text` or `json`) |
+| `METRICS_ENABLED` | `--metrics` | `false` | Enable Prometheus metrics exposition at `/metrics` in HTTP mode |
+
+### Metrics
+
+Prometheus metrics are disabled by default and can be enabled with `--metrics` (or `METRICS_ENABLED=true`) when running in HTTP mode (`--transport=http`), exposing a `/metrics` endpoint:
+
+| Metric | Type | Description |
+| --- | --- | --- |
+| `mcp_tool_calls_total` | Counter | Total number of MCP tool calls |
+| `mcp_tool_duration_seconds` | Histogram | Elapsed duration of MCP tool calls in seconds |
+| `mcp_tool_result_bytes` | Histogram | Size of MCP tool results in bytes |
+
+All metrics carry the labels `tool`, `status` (`ok` / `error`), `model`, `thinking_level`, and `cached` (`true` / `false`). Query text and URLs are intentionally excluded from metric labels to keep cardinality bounded (they are logged to `stderr` instead).
 
 ## Deploying to Kubernetes
 

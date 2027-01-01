@@ -107,6 +107,8 @@ spec:
               value: {{ .Values.config.logging.level | quote }}
             - name: LOG_FORMAT
               value: {{ .Values.config.logging.format | quote }}
+            - name: METRICS_ENABLED
+              value: {{ .Values.config.metrics.enabled | quote }}
             {{- if .Values.config.vertexAI.enabled }}
             - name: GOOGLE_GENAI_USE_VERTEXAI
               value: "true"

@@ -1,8 +1,10 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/config"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/fetch"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/gemini"
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/metrics"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -85,11 +88,24 @@ func (stubResearch) Run(
 
 func TestMCPServerToolsEndToEnd(t *testing.T) {
 	ctx := context.Background()
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	reg := metrics.NewRegistry()
+
 	srv := New(Dependencies{
-		Config:   &config.Config{MaxCharsPerPage: 20000},
+		Config: &config.Config{
+			MaxCharsPerPage:         20000,
+			SearchModel:             "gemini-helium",
+			SearchThinkingLevel:     "minimal",
+			URLContextModel:         "gemini-helium",
+			URLContextThinkingLevel: "minimal",
+			ResearchModel:           "gemini-4-neon",
+		},
 		Search:   stubSearch{},
 		Fetcher:  stubFetcher{failHTTP: true},
 		Research: stubResearch{},
+		Metrics:  reg,
+		Logger:   logger,
 	})
 
 	t1, t2 := mcp.NewInMemoryTransports()
@@ -155,6 +171,41 @@ func TestMCPServerToolsEndToEnd(t *testing.T) {
 	resText := resRes.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(resText, "Deep research report for ADK Go workflows") {
 		t.Errorf("unexpected deep_research text: %q", resText)
+	}
+
+	// 5. Verify per-call logs include query_type, query, result_bytes, and elapsed
+	logs := logBuf.String()
+	for _, want := range []string{
+		`query_type=web_search`,
+		`query="golang mcp"`,
+		`query_type=read_url`,
+		`query=https://example.com/paper.pdf`,
+		`query_type=deep_research`,
+		`query="ADK Go workflows"`,
+		`result_bytes=`,
+		`elapsed_ms=`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs missing %q\nlogs:\n%s", want, logs)
+		}
+	}
+
+	// 6. Verify Prometheus metrics record tool/model/thinking_level and exclude query text
+	mReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mRec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(mRec, mReq)
+	metricsBody := mRec.Body.String()
+	for _, want := range []string{
+		`mcp_tool_calls_total{cached="false",model="gemini-helium",status="ok",thinking_level="minimal",tool="web_search"} 1`,
+		`mcp_tool_calls_total{cached="false",model="gemini-helium",status="ok",thinking_level="minimal",tool="read_url"} 1`,
+		`mcp_tool_calls_total{cached="false",model="gemini-4-neon",status="ok",thinking_level="default",tool="deep_research"} 1`,
+	} {
+		if !strings.Contains(metricsBody, want) {
+			t.Errorf("metrics missing %q\nbody:\n%s", want, metricsBody)
+		}
+	}
+	if strings.Contains(metricsBody, "golang mcp") || strings.Contains(metricsBody, "paper.pdf") {
+		t.Errorf("metrics must not contain query text:\n%s", metricsBody)
 	}
 }
 

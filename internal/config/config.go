@@ -18,8 +18,8 @@ const (
 	DefaultResearchModel           = "gemini-4-neon"
 	DefaultSearchThinkingLevel     = "minimal"
 	DefaultURLContextThinkingLevel = "minimal"
-	DefaultVertexLocation  = "us-central1"
-	DefaultUserAgent       = "gemini-as-web-search-mcp/1.0"
+	DefaultVertexLocation          = "us-central1"
+	DefaultUserAgent               = "gemini-as-web-search-mcp/1.0"
 
 	DefaultHTTPAddr        = "127.0.0.1:8080"
 	DefaultCacheTTL        = 15 * time.Minute
@@ -70,9 +70,10 @@ type Config struct {
 	// Research workflow settings
 	ResearchTimeout time.Duration
 
-	// Logging settings (always written to stderr)
-	LogLevel  string // "debug", "info", "warn", "error"
-	LogFormat string // "text" or "json"
+	// Logging & observability settings (logs always written to stderr)
+	LogLevel       string // "debug", "info", "warn", "error"
+	LogFormat      string // "text" or "json"
+	MetricsEnabled bool
 }
 
 // DefaultCacheDir returns the XDG-compliant cache directory path.
@@ -110,35 +111,37 @@ func BindFlags(flags *pflag.FlagSet) {
 	flags.Duration("research-timeout", DefaultResearchTimeout, "Maximum wall-clock timeout for deep_research")
 	flags.String("log-level", DefaultLogLevel, "Log level: debug, info, warn, error")
 	flags.String("log-format", DefaultLogFormat, "Log format: text or json")
+	flags.Bool("metrics", false, "Enable Prometheus metrics endpoint (/metrics in HTTP mode)")
 }
 
 // envBindings maps Viper config keys to their corresponding environment variable names.
 // When multiple env vars are listed, the first non-empty one wins.
 var envBindings = map[string][]string{
-	"api-key":           {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
-	"vertex-ai":         {"GOOGLE_GENAI_USE_VERTEXAI"},
-	"vertex-project":    {"GOOGLE_CLOUD_PROJECT"},
-	"vertex-location":   {"GOOGLE_CLOUD_LOCATION"},
-	"search-model":          {"GEMINI_SEARCH_MODEL"},
-	"search-thinking-level": {"GEMINI_SEARCH_THINKING_LEVEL"},
+	"api-key":                    {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+	"vertex-ai":                  {"GOOGLE_GENAI_USE_VERTEXAI"},
+	"vertex-project":             {"GOOGLE_CLOUD_PROJECT"},
+	"vertex-location":            {"GOOGLE_CLOUD_LOCATION"},
+	"search-model":               {"GEMINI_SEARCH_MODEL"},
+	"search-thinking-level":      {"GEMINI_SEARCH_THINKING_LEVEL"},
 	"url-context-model":          {"GEMINI_URL_CONTEXT_MODEL"},
 	"url-context-thinking-level": {"GEMINI_URL_CONTEXT_THINKING_LEVEL"},
-	"research-model":    {"GEMINI_RESEARCH_MODEL"},
-	"transport":         {"MCP_TRANSPORT"},
-	"addr":              {"MCP_ADDR"},
-	"auth-token":        {"MCP_AUTH_TOKEN"},
-	"cache":             {"CACHE_ENABLED"},
-	"cache-dir":         {"CACHE_DIR"},
-	"cache-ttl":         {"CACHE_TTL"},
-	"cache-max-bytes":   {"CACHE_MAX_BYTES"},
-	"fetch-timeout":     {"FETCH_TIMEOUT"},
-	"fetch-max-bytes":   {"FETCH_MAX_BYTES"},
-	"max-chars":         {"MAX_CHARS_PER_PAGE"},
-	"allow-private-ips": {"ALLOW_PRIVATE_IPS"},
-	"fetch-user-agent":  {"FETCH_USER_AGENT"},
-	"research-timeout":  {"RESEARCH_TIMEOUT"},
-	"log-level":         {"LOG_LEVEL"},
-	"log-format":        {"LOG_FORMAT"},
+	"research-model":             {"GEMINI_RESEARCH_MODEL"},
+	"transport":                  {"MCP_TRANSPORT"},
+	"addr":                       {"MCP_ADDR"},
+	"auth-token":                 {"MCP_AUTH_TOKEN"},
+	"cache":                      {"CACHE_ENABLED"},
+	"cache-dir":                  {"CACHE_DIR"},
+	"cache-ttl":                  {"CACHE_TTL"},
+	"cache-max-bytes":            {"CACHE_MAX_BYTES"},
+	"fetch-timeout":              {"FETCH_TIMEOUT"},
+	"fetch-max-bytes":            {"FETCH_MAX_BYTES"},
+	"max-chars":                  {"MAX_CHARS_PER_PAGE"},
+	"allow-private-ips":          {"ALLOW_PRIVATE_IPS"},
+	"fetch-user-agent":           {"FETCH_USER_AGENT"},
+	"research-timeout":           {"RESEARCH_TIMEOUT"},
+	"log-level":                  {"LOG_LEVEL"},
+	"log-format":                 {"LOG_FORMAT"},
+	"metrics":                    {"METRICS_ENABLED"},
 }
 
 // Load binds CLI flags and environment variables into Viper, builds a Config,
@@ -158,30 +161,31 @@ func Load(v *viper.Viper, flags *pflag.FlagSet) (*Config, error) {
 	}
 
 	cfg := &Config{
-		APIKey:          strings.TrimSpace(v.GetString("api-key")),
-		UseVertexAI:     v.GetBool("vertex-ai"),
-		VertexProject:   strings.TrimSpace(v.GetString("vertex-project")),
-		VertexLocation:  strings.TrimSpace(v.GetString("vertex-location")),
-		SearchModel:         strings.TrimSpace(v.GetString("search-model")),
-		SearchThinkingLevel: strings.TrimSpace(v.GetString("search-thinking-level")),
+		APIKey:                  strings.TrimSpace(v.GetString("api-key")),
+		UseVertexAI:             v.GetBool("vertex-ai"),
+		VertexProject:           strings.TrimSpace(v.GetString("vertex-project")),
+		VertexLocation:          strings.TrimSpace(v.GetString("vertex-location")),
+		SearchModel:             strings.TrimSpace(v.GetString("search-model")),
+		SearchThinkingLevel:     strings.TrimSpace(v.GetString("search-thinking-level")),
 		URLContextModel:         strings.TrimSpace(v.GetString("url-context-model")),
 		URLContextThinkingLevel: strings.TrimSpace(v.GetString("url-context-thinking-level")),
-		ResearchModel:   strings.TrimSpace(v.GetString("research-model")),
-		Transport:       strings.TrimSpace(v.GetString("transport")),
-		Addr:            strings.TrimSpace(v.GetString("addr")),
-		AuthToken:       strings.TrimSpace(v.GetString("auth-token")),
-		CacheEnabled:    v.GetBool("cache"),
-		CacheDir:        strings.TrimSpace(v.GetString("cache-dir")),
-		CacheTTL:        v.GetDuration("cache-ttl"),
-		CacheMaxBytes:   v.GetInt64("cache-max-bytes"),
-		FetchTimeout:    v.GetDuration("fetch-timeout"),
-		FetchMaxBytes:   v.GetInt64("fetch-max-bytes"),
-		MaxCharsPerPage: v.GetInt("max-chars"),
-		AllowPrivateIPs: v.GetBool("allow-private-ips"),
-		UserAgent:       strings.TrimSpace(v.GetString("fetch-user-agent")),
-		ResearchTimeout: v.GetDuration("research-timeout"),
-		LogLevel:        strings.TrimSpace(v.GetString("log-level")),
-		LogFormat:       strings.TrimSpace(v.GetString("log-format")),
+		ResearchModel:           strings.TrimSpace(v.GetString("research-model")),
+		Transport:               strings.TrimSpace(v.GetString("transport")),
+		Addr:                    strings.TrimSpace(v.GetString("addr")),
+		AuthToken:               strings.TrimSpace(v.GetString("auth-token")),
+		CacheEnabled:            v.GetBool("cache"),
+		CacheDir:                strings.TrimSpace(v.GetString("cache-dir")),
+		CacheTTL:                v.GetDuration("cache-ttl"),
+		CacheMaxBytes:           v.GetInt64("cache-max-bytes"),
+		FetchTimeout:            v.GetDuration("fetch-timeout"),
+		FetchMaxBytes:           v.GetInt64("fetch-max-bytes"),
+		MaxCharsPerPage:         v.GetInt("max-chars"),
+		AllowPrivateIPs:         v.GetBool("allow-private-ips"),
+		UserAgent:               strings.TrimSpace(v.GetString("fetch-user-agent")),
+		ResearchTimeout:         v.GetDuration("research-timeout"),
+		LogLevel:                strings.TrimSpace(v.GetString("log-level")),
+		LogFormat:               strings.TrimSpace(v.GetString("log-format")),
+		MetricsEnabled:          v.GetBool("metrics"),
 	}
 
 	if err := cfg.Validate(); err != nil {
