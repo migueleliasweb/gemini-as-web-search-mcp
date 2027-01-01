@@ -113,6 +113,9 @@ func run(ctx context.Context, cfg *config.Config) error {
 	case "stdio":
 		logger.Info("starting MCP server over stdio",
 			"search_model", cfg.SearchModel,
+			"search_thinking_level", thinkingLevelDisplay(cfg.SearchThinkingLevel),
+			"url_context_model", cfg.URLContextModel,
+			"url_context_thinking_level", thinkingLevelDisplay(cfg.URLContextThinkingLevel),
 			"research_model", cfg.ResearchModel,
 			"vertex_ai", cfg.UseVertexAI,
 		)
@@ -160,6 +163,9 @@ func runHTTP(ctx context.Context, opts httpServerOptions) error {
 			"addr", opts.cfg.Addr,
 			"auth_enabled", opts.cfg.AuthToken != "",
 			"search_model", opts.cfg.SearchModel,
+			"search_thinking_level", thinkingLevelDisplay(opts.cfg.SearchThinkingLevel),
+			"url_context_model", opts.cfg.URLContextModel,
+			"url_context_thinking_level", thinkingLevelDisplay(opts.cfg.URLContextThinkingLevel),
 			"research_model", opts.cfg.ResearchModel,
 			"vertex_ai", opts.cfg.UseVertexAI,
 		)
@@ -202,4 +208,11 @@ func newLogger(levelStr, formatStr string) *slog.Logger {
 		handler = slog.NewTextHandler(os.Stderr, opts)
 	}
 	return slog.New(handler)
+}
+
+func thinkingLevelDisplay(level string) string {
+	if level == "" {
+		return "default"
+	}
+	return level
 }
