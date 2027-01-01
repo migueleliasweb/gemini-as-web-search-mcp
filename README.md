@@ -34,6 +34,12 @@ GEMINI_API_KEY="your-gemini-api-key" gemini-web-search-mcp
 
 Ensure `$(go env GOPATH)/bin` (or `$GOBIN`) is in your `PATH`.
 
+To force an upgrade to the latest commit (bypassing the Go module proxy cache):
+
+```bash
+GOPROXY=direct go install github.com/migueleliasweb/gemini-as-web-search-mcp/cmd/gemini-web-search-mcp@latest
+```
+
 ### Using `make`
 
 ```bash
