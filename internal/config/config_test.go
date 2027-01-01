@@ -45,6 +45,12 @@ func TestLoad_DefaultsAndAPIKey(t *testing.T) {
 	if cfg.SearchModel != config.DefaultSearchModel {
 		t.Errorf("SearchModel = %q, want %q", cfg.SearchModel, config.DefaultSearchModel)
 	}
+	if cfg.SearchThinkingLevel != config.DefaultSearchThinkingLevel {
+		t.Errorf("SearchThinkingLevel = %q, want %q", cfg.SearchThinkingLevel, config.DefaultSearchThinkingLevel)
+	}
+	if cfg.URLContextThinkingLevel != config.DefaultURLContextThinkingLevel {
+		t.Errorf("URLContextThinkingLevel = %q, want %q", cfg.URLContextThinkingLevel, config.DefaultURLContextThinkingLevel)
+	}
 	if !cfg.CacheEnabled {
 		t.Errorf("CacheEnabled = false, want true")
 	}
@@ -123,5 +129,29 @@ func TestLoad_VertexAIValidation(t *testing.T) {
 	}
 	if !cfg.UseVertexAI || cfg.VertexProject != "my-gcp-project" || cfg.VertexLocation != config.DefaultVertexLocation {
 		t.Errorf("unexpected vertex config: %+v", cfg)
+	}
+}
+
+func TestLoad_ThinkingLevels(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("GEMINI_SEARCH_THINKING_LEVEL", "low")
+	t.Setenv("GEMINI_URL_CONTEXT_THINKING_LEVEL", "medium")
+
+	cfg, err := loadConfig(t, nil)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if cfg.SearchThinkingLevel != "low" {
+		t.Errorf("SearchThinkingLevel = %q, want %q", cfg.SearchThinkingLevel, "low")
+	}
+	if cfg.URLContextThinkingLevel != "medium" {
+		t.Errorf("URLContextThinkingLevel = %q, want %q", cfg.URLContextThinkingLevel, "medium")
+	}
+
+	if _, err := loadConfig(t, []string{"--search-thinking-level=invalid"}); err == nil {
+		t.Fatal("expected error for invalid --search-thinking-level")
+	}
+	if _, err := loadConfig(t, []string{"--url-context-thinking-level=invalid"}); err == nil {
+		t.Fatal("expected error for invalid --url-context-thinking-level")
 	}
 }

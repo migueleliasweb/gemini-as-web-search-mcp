@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	DefaultSearchModel     = "gemini-4-hydrogen"
-	DefaultURLContextModel = "gemini-4-hydrogen"
-	DefaultResearchModel   = "gemini-4-neon"
+	DefaultSearchModel             = "gemini-helium"
+	DefaultURLContextModel         = "gemini-helium"
+	DefaultResearchModel           = "gemini-4-neon"
+	DefaultSearchThinkingLevel     = "minimal"
+	DefaultURLContextThinkingLevel = "minimal"
 	DefaultVertexLocation  = "us-central1"
 	DefaultUserAgent       = "gemini-as-web-search-mcp/1.0"
 
@@ -41,9 +43,11 @@ type Config struct {
 	VertexLocation string
 
 	// Per-capability default models
-	SearchModel     string
-	URLContextModel string
-	ResearchModel   string
+	SearchModel             string
+	SearchThinkingLevel     string
+	URLContextModel         string
+	URLContextThinkingLevel string
+	ResearchModel           string
 
 	// Transport & HTTP settings
 	Transport string // "stdio" or "http"
@@ -91,7 +95,9 @@ func BindFlags(flags *pflag.FlagSet) {
 	flags.String("vertex-project", "", "GCP project ID for Vertex AI")
 	flags.String("vertex-location", DefaultVertexLocation, "GCP location for Vertex AI")
 	flags.String("search-model", DefaultSearchModel, "Default Gemini model for web_search")
+	flags.String("search-thinking-level", DefaultSearchThinkingLevel, "Thinking level for web_search: minimal, low, medium, high, xhigh (empty for model default)")
 	flags.String("url-context-model", DefaultURLContextModel, "Default Gemini model for read_url URL Context mode")
+	flags.String("url-context-thinking-level", DefaultURLContextThinkingLevel, "Thinking level for read_url URL Context mode: minimal, low, medium, high, xhigh (empty for model default)")
 	flags.String("research-model", DefaultResearchModel, "Default Gemini model for deep_research")
 	flags.Bool("cache", true, "Enable disk-backed cache")
 	flags.String("cache-dir", DefaultCacheDir(), "Directory for disk-backed cache")
@@ -113,8 +119,10 @@ var envBindings = map[string][]string{
 	"vertex-ai":         {"GOOGLE_GENAI_USE_VERTEXAI"},
 	"vertex-project":    {"GOOGLE_CLOUD_PROJECT"},
 	"vertex-location":   {"GOOGLE_CLOUD_LOCATION"},
-	"search-model":      {"GEMINI_SEARCH_MODEL"},
-	"url-context-model": {"GEMINI_URL_CONTEXT_MODEL"},
+	"search-model":          {"GEMINI_SEARCH_MODEL"},
+	"search-thinking-level": {"GEMINI_SEARCH_THINKING_LEVEL"},
+	"url-context-model":          {"GEMINI_URL_CONTEXT_MODEL"},
+	"url-context-thinking-level": {"GEMINI_URL_CONTEXT_THINKING_LEVEL"},
 	"research-model":    {"GEMINI_RESEARCH_MODEL"},
 	"transport":         {"MCP_TRANSPORT"},
 	"addr":              {"MCP_ADDR"},
@@ -154,8 +162,10 @@ func Load(v *viper.Viper, flags *pflag.FlagSet) (*Config, error) {
 		UseVertexAI:     v.GetBool("vertex-ai"),
 		VertexProject:   strings.TrimSpace(v.GetString("vertex-project")),
 		VertexLocation:  strings.TrimSpace(v.GetString("vertex-location")),
-		SearchModel:     strings.TrimSpace(v.GetString("search-model")),
-		URLContextModel: strings.TrimSpace(v.GetString("url-context-model")),
+		SearchModel:         strings.TrimSpace(v.GetString("search-model")),
+		SearchThinkingLevel: strings.TrimSpace(v.GetString("search-thinking-level")),
+		URLContextModel:         strings.TrimSpace(v.GetString("url-context-model")),
+		URLContextThinkingLevel: strings.TrimSpace(v.GetString("url-context-thinking-level")),
 		ResearchModel:   strings.TrimSpace(v.GetString("research-model")),
 		Transport:       strings.TrimSpace(v.GetString("transport")),
 		Addr:            strings.TrimSpace(v.GetString("addr")),
@@ -197,6 +207,13 @@ func (c *Config) Validate() error {
 	} else if strings.TrimSpace(c.APIKey) == "" {
 		return errors.New("GEMINI_API_KEY (or GOOGLE_API_KEY) is required when using the Gemini Developer API")
 	}
+	var err error
+	if c.SearchThinkingLevel, err = validateThinkingLevel("search", c.SearchThinkingLevel); err != nil {
+		return err
+	}
+	if c.URLContextThinkingLevel, err = validateThinkingLevel("url context", c.URLContextThinkingLevel); err != nil {
+		return err
+	}
 	if c.FetchTimeout <= 0 {
 		return errors.New("fetch timeout must be positive")
 	}
@@ -210,4 +227,14 @@ func (c *Config) Validate() error {
 		return errors.New("cache max bytes must be positive when cache is enabled")
 	}
 	return nil
+}
+
+func validateThinkingLevel(name, level string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	switch normalized {
+	case "", "minimal", "low", "medium", "high", "xhigh":
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("invalid %s thinking level %q: must be one of minimal, low, medium, high, xhigh, or empty", name, level)
+	}
 }

@@ -67,8 +67,10 @@ All options can be set via environment variables or CLI flags (flags take preced
 | `GOOGLE_GENAI_USE_VERTEXAI` | `--vertex-ai` | `false` | Use Vertex AI with Application Default Credentials |
 | `GOOGLE_CLOUD_PROJECT` | `--vertex-project` | - | GCP project ID when Vertex AI is enabled |
 | `GOOGLE_CLOUD_LOCATION` | `--vertex-location` | `us-central1` | GCP region when Vertex AI is enabled |
-| `GEMINI_SEARCH_MODEL` | `--search-model` | `gemini-4-hydrogen` | Default model for `web_search` |
-| `GEMINI_URL_CONTEXT_MODEL` | `--url-context-model` | `gemini-4-hydrogen` | Default model for `read_url` URL Context mode |
+| `GEMINI_SEARCH_MODEL` | `--search-model` | `gemini-helium` | Default model for `web_search` |
+| `GEMINI_SEARCH_THINKING_LEVEL` | `--search-thinking-level` | `minimal` | Thinking level for `web_search` (`minimal`, `low`, `medium`, `high`, `xhigh`, or empty for model default) |
+| `GEMINI_URL_CONTEXT_MODEL` | `--url-context-model` | `gemini-helium` | Default model for `read_url` URL Context mode |
+| `GEMINI_URL_CONTEXT_THINKING_LEVEL` | `--url-context-thinking-level` | `minimal` | Thinking level for `read_url` URL Context mode (`minimal`, `low`, `medium`, `high`, `xhigh`, or empty for model default) |
 | `GEMINI_RESEARCH_MODEL` | `--research-model` | `gemini-4-neon` | Default model for `deep_research` |
 | `MCP_TRANSPORT` | `--transport` | `stdio` | Transport mode: `stdio` or `http` |
 | `MCP_ADDR` | `--addr` | `127.0.0.1:8080` | Listen address for Streamable HTTP mode |

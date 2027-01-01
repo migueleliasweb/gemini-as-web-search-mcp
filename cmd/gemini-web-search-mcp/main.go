@@ -86,6 +86,7 @@ func run(ctx context.Context, cfg *config.Config) error {
 	geminiClient, err := gemini.NewClient(ctx, gemini.ClientOptions{
 		Config:  cfg,
 		Fetcher: fetcher,
+		Cache:   store,
 		Logger:  logger,
 	})
 	if err != nil {

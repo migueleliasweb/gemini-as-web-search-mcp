@@ -73,8 +73,16 @@ spec:
           env:
             - name: GEMINI_SEARCH_MODEL
               value: {{ .Values.config.models.search | quote }}
+            {{- if .Values.config.models.searchThinkingLevel }}
+            - name: GEMINI_SEARCH_THINKING_LEVEL
+              value: {{ .Values.config.models.searchThinkingLevel | quote }}
+            {{- end }}
             - name: GEMINI_URL_CONTEXT_MODEL
               value: {{ .Values.config.models.urlContext | quote }}
+            {{- if .Values.config.models.urlContextThinkingLevel }}
+            - name: GEMINI_URL_CONTEXT_THINKING_LEVEL
+              value: {{ .Values.config.models.urlContextThinkingLevel | quote }}
+            {{- end }}
             - name: GEMINI_RESEARCH_MODEL
               value: {{ .Values.config.models.research | quote }}
             - name: CACHE_ENABLED

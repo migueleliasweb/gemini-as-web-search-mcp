@@ -68,8 +68,10 @@ probes:
 config:
   addr: "0.0.0.0:8080"
   models:
-    search: "gemini-4-hydrogen"
-    urlContext: "gemini-4-hydrogen"
+    search: "gemini-helium"
+    searchThinkingLevel: "minimal"
+    urlContext: "gemini-helium"
+    urlContextThinkingLevel: "minimal"
     research: "gemini-4-neon"
   vertexAI:
     enabled: false

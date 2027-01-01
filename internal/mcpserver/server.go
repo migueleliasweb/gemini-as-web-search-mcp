@@ -299,7 +299,7 @@ func readViaGeminiURLContext(ctx context.Context, p urlContextReadParams) (*fetc
 		Truncated:  truncated,
 		NextOffset: nextOffset,
 		Source:     "gemini_url_context",
-		Cached:     false,
+		Cached:     res.Cached,
 	}, nil
 }
 

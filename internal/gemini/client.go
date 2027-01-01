@@ -10,10 +10,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/cache"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/config"
 	"github.com/migueleliasweb/gemini-as-web-search-mcp/internal/fetch"
 	"google.golang.org/genai"
 )
+
+const cacheNSURLContext = "url_context"
 
 // Citation represents a grounded web source returned by Gemini Google Search.
 type Citation struct {
@@ -58,6 +61,7 @@ type URLContextResult struct {
 	Model      string `json:"model"`
 	Content    string `json:"content"`
 	TotalChars int    `json:"total_chars"`
+	Cached     bool   `json:"cached"`
 }
 
 // GenerateRequest defines parameters for a direct Gemini generation call.
@@ -71,6 +75,7 @@ type GenerateRequest struct {
 type ClientOptions struct {
 	Config  *config.Config
 	Fetcher *fetch.Fetcher
+	Cache   cache.Store
 	Logger  *slog.Logger
 }
 
@@ -79,6 +84,7 @@ type Client struct {
 	genaiClient *genai.Client
 	cfg         *config.Config
 	fetcher     *fetch.Fetcher
+	cache       cache.Store
 	logger      *slog.Logger
 }
 
@@ -90,6 +96,10 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create genai client: %w", err)
 	}
+	store := opts.Cache
+	if store == nil {
+		store = cache.NopCache{}
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -98,6 +108,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 		genaiClient: gc,
 		cfg:         opts.Config,
 		fetcher:     opts.Fetcher,
+		cache:       store,
 		logger:      logger,
 	}, nil
 }
@@ -132,7 +143,7 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 
 	prompt := buildSearchPrompt(req)
 
-	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), &genai.GenerateContentConfig{
+	genCfg := &genai.GenerateContentConfig{
 		Tools: []*genai.Tool{
 			{GoogleSearch: &genai.GoogleSearch{}},
 		},
@@ -144,7 +155,14 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 				),
 			},
 		},
-	})
+	}
+	if level := parseThinkingLevel(c.cfg.SearchThinkingLevel); level != "" {
+		genCfg.ThinkingConfig = &genai.ThinkingConfig{
+			ThinkingLevel: level,
+		}
+	}
+
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), genCfg)
 	if err != nil {
 		return nil, fmt.Errorf("gemini search failed: %w", err)
 	}
@@ -186,11 +204,23 @@ func (c *Client) ReadURLContext(
 	targetURL string,
 	model string,
 ) (*URLContextResult, error) {
-	if _, err := fetch.ValidateURL(targetURL); err != nil {
+	parsedURL, err := fetch.ValidateURL(targetURL)
+	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
 		model = c.cfg.URLContextModel
+	}
+
+	cacheKey := model + "|" + parsedURL.String()
+	if c.cache != nil {
+		if raw, ok := c.cache.Get(cacheNSURLContext, cacheKey); ok {
+			var cached URLContextResult
+			if err := json.Unmarshal(raw, &cached); err == nil {
+				cached.Cached = true
+				return &cached, nil
+			}
+		}
 	}
 
 	prompt := fmt.Sprintf(
@@ -198,21 +228,44 @@ func (c *Client) ReadURLContext(
 		targetURL,
 	)
 
-	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), &genai.GenerateContentConfig{
+	genCfg := &genai.GenerateContentConfig{
 		Tools: []*genai.Tool{
 			{URLContext: &genai.URLContext{}},
 		},
-	})
+	}
+	if level := parseThinkingLevel(c.cfg.URLContextThinkingLevel); level != "" {
+		genCfg.ThinkingConfig = &genai.ThinkingConfig{
+			ThinkingLevel: level,
+		}
+	}
+
+	resp, err := c.genaiClient.Models.GenerateContent(ctx, model, genai.Text(prompt), genCfg)
 	if err != nil {
 		return nil, fmt.Errorf("gemini url context failed: %w", err)
 	}
 	content := strings.TrimSpace(resp.Text())
-	return &URLContextResult{
+	res := &URLContextResult{
 		URL:        targetURL,
 		Model:      model,
 		Content:    content,
 		TotalChars: len([]rune(content)),
-	}, nil
+		Cached:     false,
+	}
+
+	if c.cache != nil && content != "" {
+		if data, err := json.Marshal(res); err == nil {
+			if err := c.cache.Set(cache.SetEntry{
+				Namespace: cacheNSURLContext,
+				Key:       cacheKey,
+				Value:     data,
+				TTL:       c.cfg.CacheTTL,
+			}); err != nil {
+				c.logger.Warn("failed to cache url context result", "url", targetURL, "error", err)
+			}
+		}
+	}
+
+	return res, nil
 }
 
 // GenerateText runs a standard Gemini text generation call without search tools.
@@ -463,4 +516,21 @@ func matchesDomainFilters(
 		}
 	}
 	return false
+}
+
+func parseThinkingLevel(level string) genai.ThinkingLevel {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "minimal":
+		return genai.ThinkingLevelMinimal
+	case "low":
+		return genai.ThinkingLevelLow
+	case "medium":
+		return genai.ThinkingLevelMedium
+	case "high":
+		return genai.ThinkingLevelHigh
+	case "xhigh":
+		return genai.ThinkingLevelXhigh
+	default:
+		return ""
+	}
 }
